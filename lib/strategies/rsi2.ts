@@ -1,8 +1,8 @@
 import type { StrategyDefinition } from './types';
-import { SELECTED_STOCKS, STOCK_UNIVERSE } from './common';
+import { RSI2_STOCKS } from './common';
 import { rsi, sma } from './series';
 
-type Params = { rsiPeriod: number; rsiMax: number; trendPeriod: number; exitPeriod: number; includeSymbols: string[]; excludeSymbols: string[] };
+type Params = { rsiPeriod: number; rsiMax: number; trendPeriod: number; exitPeriod: number; includeSymbols: string[]; excludeSymbols: string[]; listVersion: string };
 
 /**
  * Connors RSI-2: compra quedas curtas em tendência de subida e sai no primeiro ressalto.
@@ -16,8 +16,9 @@ export const rsi2: StrategyDefinition<Params> = {
   timeframe: '1d',
   source: 'underlying',
   candleLimit: 260,
-  universe: STOCK_UNIVERSE,
-  defaultParams: { rsiPeriod: 2, rsiMax: 10, trendPeriod: 200, exitPeriod: 5, includeSymbols: SELECTED_STOCKS, excludeSymbols: [] },
+  // ações e ETFs: a lista inclui ETFs (SPY, QQQ, SOXL…) que também foram testados
+  universe: { types: ['stock', 'ETF'], minTurnover24h: 1_000_000 },
+  defaultParams: { rsiPeriod: 2, rsiMax: 10, trendPeriod: 200, exitPeriod: 5, includeSymbols: RSI2_STOCKS, excludeSymbols: [], listVersion: '2026-12-23' },
 
   evaluate({ candles, params }) {
     const closes = candles.map((c) => c.close);

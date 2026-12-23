@@ -30,6 +30,25 @@ export async function syncStrategies(): Promise<void> {
       },
       update: { displayName: def.displayName, description: def.description },
     });
+    // Lista de símbolos com versão: quando muda no código, substitui a guardada na BD
+    const listVersion = (def.defaultParams as Record<string, unknown>).listVersion;
+    if (typeof listVersion === 'string') {
+      const row = await prisma.strategy.findUnique({ where: { name: def.name }, select: { params: true } });
+      const stored = parseParams(row?.params ?? null);
+      if (stored.listVersion !== listVersion) {
+        await prisma.strategy.update({
+          where: { name: def.name },
+          data: {
+            params: JSON.stringify({
+              ...stored,
+              includeSymbols: (def.defaultParams as Record<string, unknown>).includeSymbols,
+              listVersion,
+            }),
+          },
+        });
+        console.log(`[signalEngine] ${def.name}: lista de símbolos atualizada (${listVersion})`);
+      }
+    }
   }
   await prisma.strategy.updateMany({
     where: { name: { notIn: names }, isActive: true },
