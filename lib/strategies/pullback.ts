@@ -32,10 +32,12 @@ const ENTRY_MAX_DELAY_MS = 22 * 60 * 60_000;
  * vende no fecho em que o RSI3 passa 50. Mediana de 4 dias, acerto ~70%.
  * Por trade vs entradas aleatórias: +4,4% (2021–23) / +2,5% (2024–26). Carteira 10%/trade: Sharpe 1,19, DD −18%.
  */
+const RETIRED = true;
+
 export const pullback: PortfolioStrategyDefinition<Params> = {
   kind: 'portfolio',
   name: 'PULLBACK_FORTE',
-  displayName: 'Pullback em moeda forte (cripto top 25)',
+  displayName: 'Pullback em moeda forte (cripto top 25) — retirada, só fecha posições',
   description:
     'Universo: top 25 por capitalização a 1 de janeiro (CoinMarketCap, sem stablecoins), perpétuos USDT da Bybit, velas diárias. ' +
     'Força própria: z7 = soma dos resíduos de 7 dias (retorno − beta × média do universo) ÷ (desvio-padrão de 30 dias × √7). ' +
@@ -116,6 +118,8 @@ export const pullback: PortfolioStrategyDefinition<Params> = {
       if (canClose() && closed.execStatus && ['FILLED', 'PARTIAL'].includes(closed.execStatus)) await closePosition(closed, price);
     }
 
+    // Retirada a 23/12/2026 (frágil no backtest de 2 anos): só gere as saídas, não abre posições novas.
+    if (RETIRED) return stats;
     // 2) Entradas: só logo a seguir ao fecho da vela diária
     if (Date.now() - (lastBar + DAY) > ENTRY_MAX_DELAY_MS) return stats;
     const stillOpen = await prisma.signal.findMany({ where: { strategyId: strategy.id, status: 'OPEN' }, select: { symbol: true } });

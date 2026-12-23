@@ -6,17 +6,16 @@ import { resMom } from './resMom';
 import { pullback } from './pullback';
 import { delev } from './delev';
 import { scanner10 } from './scanner10';
-import { pumpTop1 } from './pumpTop1';
-import { rsiDrop70 } from './rsiDrop70';
 import { shortWeak } from './shortWeak';
-import { rsi60Top } from './rsi60Top';
 
 /**
  * Registo de estratégias. Cada estratégia nova é um ficheiro em lib/strategies/
  * que exporta um StrategyDefinition e é adicionado a esta lista.
  * Ao correr o motor, cada entrada é sincronizada com a tabela Strategy.
  */
-export const STRATEGIES: AnyStrategyDefinition[] = [rsi2, ibs, rma, resMom, pullback, delev, scanner10, pumpTop1, rsiDrop70, shortWeak, rsi60Top];
+// 23/12/2026: Pump24 Top1, RSI queda de 70 e RSI 60 top 11–30 retiradas (frágeis no backtest de 2 anos);
+// Pullback forte fica só a fechar as posições abertas (pode ter ordens reais), sem entradas novas.
+export const STRATEGIES: AnyStrategyDefinition[] = [rsi2, ibs, rma, resMom, pullback, delev, scanner10, shortWeak];
 
 export function getStrategyDefinition(name: string): AnyStrategyDefinition | undefined {
   return STRATEGIES.find((s) => s.name === name);
