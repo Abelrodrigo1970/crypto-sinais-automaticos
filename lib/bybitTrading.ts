@@ -90,13 +90,14 @@ function errText(error: unknown): string {
 let openQueue: Promise<void> = Promise.resolve();
 
 /** Abre na Bybit a posição de um sinal acabado de criar */
-export function openPosition(sig: Signal): Promise<void> {
-  const run = openQueue.then(() => openPositionNow(sig));
+export function openPosition(sig: Signal, refPrice?: number): Promise<void> {
+  const run = openQueue.then(() => openPositionNow(sig, refPrice));
   openQueue = run.catch(() => undefined);
   return run;
 }
 
-async function openPositionNow(sig: Signal): Promise<void> {
+/** refPrice: preço de referência para o limite e a quantidade (por omissão o preço de entrada do sinal) */
+async function openPositionNow(sig: Signal, refPrice?: number): Promise<void> {
   const cfg = tradingConfig();
   const skip = (reason: string) =>
     prisma.signal.update({ where: { id: sig.id }, data: { execStatus: 'SKIPPED', execError: reason } });
@@ -138,9 +139,14 @@ async function openPositionNow(sig: Signal): Promise<void> {
       fixed ? cfg.positionUsdt * mult : (wallet.totalEquity * sizePct) / 100,
       wallet.totalAvailableBalance * leverage * 0.95
     );
-    const limit = roundUp(sig.entryPrice * (1 + cfg.maxSlippagePct / 100), rules.tickSize);
-    const qty = Math.min(roundDown(notional / sig.entryPrice, rules.qtyStep), roundDown(rules.maxMktOrderQty, rules.qtyStep));
-    if (qty < rules.minOrderQty || qty * sig.entryPrice < rules.minNotional) {
+    const ref = refPrice && refPrice > 0 ? refPrice : sig.entryPrice;
+    // Limite IOC: compra até ref + slippage; venda (short) até ref − slippage
+    const limit =
+      sig.direction === 'BUY'
+        ? roundUp(ref * (1 + cfg.maxSlippagePct / 100), rules.tickSize)
+        : roundDown(ref * (1 - cfg.maxSlippagePct / 100), rules.tickSize);
+    const qty = Math.min(roundDown(notional / ref, rules.qtyStep), roundDown(rules.maxMktOrderQty, rules.qtyStep));
+    if (qty < rules.minOrderQty || qty * ref < rules.minNotional) {
       await skip(`Posição de ${notional.toFixed(2)} USDT abaixo do mínimo da Bybit (${rules.minOrderQty} unid. / ${rules.minNotional} USDT)`);
       return;
     }
