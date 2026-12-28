@@ -107,12 +107,22 @@ async function openPositionNow(sig: Signal): Promise<void> {
     return;
   }
 
+  // Conta em modo unidirecional: um sinal no sentido contrário de uma posição já executada no mesmo símbolo iria anulá-la
+  const opposite = await prisma.signal.findFirst({
+    where: { symbol: sig.symbol, execStatus: { in: OPEN_EXEC }, direction: sig.direction === 'BUY' ? 'SELL' : 'BUY' },
+    select: { strategyName: true },
+  });
+  if (opposite) {
+    await skip(`Já há uma posição ${sig.direction === 'BUY' ? 'short' : 'long'} executada em ${sig.symbol} (${opposite.strategyName})`);
+    return;
+  }
+
   const linkId = `${sig.id}-in`;
   try {
     const [wallet, rules] = await Promise.all([getWallet(), getInstrumentRules(sig.symbol)]);
     // Tamanho fixo (BYBIT_POSITION_USDT, por omissão 80 USDT a 5x = 16 USDT de margem) igual para todas as estratégias.
     // Com BYBIT_POSITION_USDT=0 volta ao tamanho em % do saldo (sizePct/leverage do extraInfo nas estratégias de carteira).
-    let info: { sizePct?: unknown; leverage?: unknown } = {};
+    let info: { sizePct?: unknown; leverage?: unknown; usdtMult?: unknown } = {};
     try {
       info = JSON.parse(sig.extraInfo || '{}');
     } catch {
@@ -122,8 +132,10 @@ async function openPositionNow(sig: Signal): Promise<void> {
     const sizePct = typeof info.sizePct === 'number' && info.sizePct > 0 ? info.sizePct : cfg.positionPct;
     const wanted = fixed ? cfg.leverage : typeof info.leverage === 'number' && info.leverage > 0 ? info.leverage : cfg.leverage;
     const leverage = Math.min(wanted, rules.maxLeverage);
+    // usdtMult: múltiplos do tamanho fixo (ex.: o long de BTC que cobre o cabaz de N shorts vale N posições)
+    const mult = typeof info.usdtMult === 'number' && info.usdtMult > 0 ? info.usdtMult : 1;
     const notional = Math.min(
-      fixed ? cfg.positionUsdt : (wallet.totalEquity * sizePct) / 100,
+      fixed ? cfg.positionUsdt * mult : (wallet.totalEquity * sizePct) / 100,
       wallet.totalAvailableBalance * leverage * 0.95
     );
     const limit = roundUp(sig.entryPrice * (1 + cfg.maxSlippagePct / 100), rules.tickSize);
@@ -238,6 +250,53 @@ export async function closePosition(sig: Signal, price: number): Promise<void> {
       },
     });
     if (error instanceof BybitError) console.error(`[bybit] saída ${sig.symbol}:`, error.message);
+  }
+}
+
+/**
+ * Venda parcial (reduce-only) de uma fração da posição executada — para estratégias com saídas por tranches.
+ * Não mexe no execStatus: se falhar, a saída final (closePosition) vende o que faltar.
+ */
+export async function reducePosition(sig: Signal, frac: number, price: number): Promise<void> {
+  if (!sig.execQty || !sig.execEntryPrice || frac <= 0) return;
+  const cfg = tradingConfig();
+  const attempt = sig.execExitAttempts + 1;
+  const linkId = `${sig.id}-p${attempt}`;
+  const done = sig.execExitQty ?? 0;
+  try {
+    const rules = await getInstrumentRules(sig.symbol);
+    const held = await getPositionSize(sig.symbol);
+    const qty = Math.min(roundDown(sig.execQty * frac, rules.qtyStep), roundDown(sig.execQty - done, rules.qtyStep), held);
+    if (qty < rules.minOrderQty) return; // tranche abaixo do mínimo: fica para a saída final
+    const sell = sig.direction === 'BUY';
+    const limit = sell
+      ? roundDown(price * (1 - cfg.maxSlippagePct / 100), rules.tickSize)
+      : roundUp(price * (1 + cfg.maxSlippagePct / 100), rules.tickSize);
+    await placeIocOrder({
+      symbol: sig.symbol,
+      side: sell ? 'Sell' : 'Buy',
+      qty: fmt(qty, rules.qtyStep),
+      price: fmt(limit, rules.tickSize),
+      reduceOnly: true,
+      orderLinkId: linkId,
+    });
+    const fill = await waitFill(sig.symbol, linkId);
+    const filled = fill?.cumExecQty ?? 0;
+    const total = done + filled;
+    await prisma.signal.update({
+      where: { id: sig.id },
+      data: {
+        execExitAttempts: attempt,
+        execExitQty: total,
+        execExitPrice: filled > 0 ? ((sig.execExitPrice ?? 0) * done + fill!.avgPrice * filled) / total : sig.execExitPrice,
+        execError: filled > 0 ? null : `Venda parcial não executou até ${fmt(limit, rules.tickSize)}`,
+      },
+    });
+  } catch (error) {
+    await prisma.signal.update({
+      where: { id: sig.id },
+      data: { execExitAttempts: attempt, execError: `Venda parcial: ${errText(error)}` },
+    });
   }
 }
 

@@ -3,6 +3,7 @@ import { fetchCandles, fetchCurrentPrice, type Candle } from '../marketData';
 import { fetchAllPerps, mapLimit } from './scanner10';
 import { mondaysAt1Lisbon } from '../btcPairsHistory';
 import { btcDominanceVsEma } from '../btcDominance';
+import { EXIT_RETRY_STATUSES, canClose, canOpen, closePosition, openPosition } from '../bybitTrading';
 import type { PortfolioStrategyDefinition } from './types';
 
 type Params = {
@@ -53,10 +54,14 @@ function currentWeekStart(now: number): number {
 /** Fecho de uma posição: preço e % na direção do sinal */
 async function closeSignal(sig: { id: string; symbol: string; direction: string; entryPrice: number }, price: number, at: Date, reason: string) {
   const resultPct = ((price - sig.entryPrice) / sig.entryPrice) * 100 * (sig.direction === 'BUY' ? 1 : -1);
-  await prisma.signal.update({
+  const closed = await prisma.signal.update({
     where: { id: sig.id },
     data: { status: 'CLOSED', exitPrice: price, exitAt: at, resultPct, exitReason: reason, lastCheckedAt: new Date() },
   });
+  // Posição real: fecha ao preço de agora (o do stop pode já ter passado)
+  if (canClose() && closed.execStatus && ['FILLED', 'PARTIAL'].includes(closed.execStatus)) {
+    await closePosition(closed, await fetchCurrentPrice(sig.symbol));
+  }
 }
 
 export interface WeakPick {
@@ -108,7 +113,7 @@ export async function selectWeak(params: Params): Promise<{ picks: WeakPick[]; b
  * BTC.D acima da EMA200 diária (estudo 2020–26 com dados Binance, scratchpad wk20: +1,72%/semana ativa, t 2,0; a BTC.D
  * evitou quase todo 2021–22, quando a estratégia perdia muito).
  * Backtest 2023–out/2026 com custos e funding reais: +2,51%/semana ativa (t 3,2), 65% das semanas positivas; com o BTC
- * abaixo da EMA50 dava 0%. Só estudo: não envia ordens à Bybit.
+ * abaixo da EMA50 dava 0%.
  */
 export const shortWeak: PortfolioStrategyDefinition<Params> = {
   kind: 'portfolio',
@@ -119,7 +124,7 @@ export const shortWeak: PortfolioStrategyDefinition<Params> = {
     '(BTC.D, CoinMarketCap) acima da sua EMA200 diária, abre short às 5 moedas ' +
     'com pior variação de 30 dias contra o BTC entre as 100 de maior volume médio (7 dias), e long de BTC com a soma dos shorts. ' +
     'Stop 15% em cada short. Fecha tudo na segunda-feira seguinte. Se algum dos filtros falhar, não abre nada nessa semana. ' +
-    'Só estudo: não envia ordens à Bybit.',
+    'Com ordens ligadas, cada short vale uma posição fixa e o long de BTC a soma dos shorts executados.',
   timeframe: '1d',
   defaultParams: {
     universeTop: 100,
@@ -137,6 +142,18 @@ export const shortWeak: PortfolioStrategyDefinition<Params> = {
     const stats = { opened: 0, closed: 0, updated: 0 };
     const now = Date.now();
     const week = currentWeekStart(now);
+    if (canClose()) {
+      const retries = await prisma.signal.findMany({
+        where: { strategyId: strategy.id, status: 'CLOSED', execStatus: { in: EXIT_RETRY_STATUSES } },
+      });
+      for (const sig of retries) {
+        try {
+          await closePosition(sig, await fetchCurrentPrice(sig.symbol));
+        } catch (error) {
+          console.error(`[${shortWeak.name}] erro a repetir saída ${sig.symbol}:`, error instanceof Error ? error.message : error);
+        }
+      }
+    }
     const open = await prisma.signal.findMany({ where: { strategyId: strategy.id, status: 'OPEN' } });
 
     // 1) Fim da semana: tudo o que foi aberto numa semana anterior fecha ao preço atual
@@ -198,6 +215,8 @@ export const shortWeak: PortfolioStrategyDefinition<Params> = {
     const sel = await selectWeak(params);
 
     const entryAt = Date.now();
+    const tradeEntries = await canOpen(strategy.tradingOn);
+    const shortIds: string[] = [];
     let shortsPct = 0;
     for (const p of sel.picks) {
       let price: number;
@@ -206,7 +225,7 @@ export const shortWeak: PortfolioStrategyDefinition<Params> = {
       } catch {
         continue;
       }
-      await prisma.signal.create({
+      const created = await prisma.signal.create({
         data: {
           symbol: p.symbol, direction: 'SELL', timeframe: '1d', strategyId: strategy.id, strategyName: strategy.displayName,
           entryPrice: price, stopLoss: price * (1 + params.stopPct / 100), strength: 70, status: 'OPEN', barTime,
@@ -217,21 +236,27 @@ export const shortWeak: PortfolioStrategyDefinition<Params> = {
         },
       });
       shortsPct += params.sizePct;
+      shortIds.push(created.id);
       stats.opened++;
+      if (tradeEntries) await openPosition(created);
     }
     if (shortsPct > 0) {
       const btcPrice = await fetchCurrentPrice('BTCUSDT');
-      await prisma.signal.create({
+      // O long de BTC cobre só os shorts que executaram: vale N posições fixas
+      const executedShorts = tradeEntries
+        ? await prisma.signal.count({ where: { id: { in: shortIds }, execStatus: { in: ['FILLED', 'PARTIAL'] } } })
+        : 0;
+      const hedge = await prisma.signal.create({
         data: {
           symbol: 'BTCUSDT', direction: 'BUY', timeframe: '1d', strategyId: strategy.id, strategyName: strategy.displayName,
           entryPrice: btcPrice, strength: 70, status: 'OPEN', barTime,
-          extraInfo: JSON.stringify({ source: 'bybit', hedge: true, btcClose: sel.btcClose, btcEma: sel.btcEma, entryAt, sizePct: shortsPct, leverage: params.leverage }),
+          extraInfo: JSON.stringify({ source: 'bybit', hedge: true, btcClose: sel.btcClose, btcEma: sel.btcEma, entryAt, sizePct: shortsPct, leverage: params.leverage, usdtMult: executedShorts || undefined }),
         },
       });
       stats.opened++;
+      if (executedShorts > 0) await openPosition(hedge);
     }
     console.log(`[${shortWeak.name}] semana ${label}: BTC acima da EMA${params.btcEma} → short ${sel.picks.map((p) => p.symbol).join(', ')} + long BTC`);
-    // Só estudo: sem openPosition()
     return stats;
   },
 };

@@ -2,6 +2,7 @@ import { prisma } from '../db';
 import { fetchCandles, fetchCurrentPrice, type Candle } from '../marketData';
 import { fetchPremiumRegime } from '../coinbasePremium';
 import { applyBars, blendedPct, dailyStage, finalStage, rankList, type PartialState, type Scanner10Item } from './scanner10Calc';
+import { EXIT_RETRY_STATUSES, canClose, canOpen, closePosition, openPosition, reducePosition } from '../bybitTrading';
 import type { PortfolioStrategyDefinition } from './types';
 
 type Params = {
@@ -121,7 +122,7 @@ function readState(extraInfo: string | null): { info: Record<string, any>; st: P
  * as moedas da lista com pontuação > 20 quando o prémio da Coinbase está em regime positivo; vende 40% a +10%,
  * 30% a +20%, 30% a +60%; stop −25% no resto; fecha o que sobrar aos 60 dias.
  * 10 000 USDT a 2%/trade (jan–out/2026): 14 507 com filtro vs 10 295 sem filtro; BTC 9 531; DD −19%.
- * Só estudo: as vendas parciais não enviam ordens à Bybit.
+ * Com ordens ligadas, cada tranche é uma venda parcial reduce-only na Bybit.
  */
 export const scanner10: PortfolioStrategyDefinition<Params> = {
   kind: 'portfolio',
@@ -131,7 +132,7 @@ export const scanner10: PortfolioStrategyDefinition<Params> = {
     'Lista diária do Scanner 10 (caça-rali do bot_scanner) sobre todos os perpétuos USDT cripto da Bybit com volume ≥ 1M. ' +
     'Compra no fecho diário as moedas com pontuação > 20 quando o prémio da Coinbase está em regime positivo (média 7 dias > 90 dias). ' +
     'Vende 40% a +10%, 30% a +20% e 30% a +60%; stop −25% no que estiver aberto; fecha o resto aos 60 dias. ' +
-    'Uma posição por moeda. Só estudo: as vendas parciais ainda não enviam ordens à Bybit.',
+    'Uma posição por moeda; com ordens ligadas, as tranches são vendas parciais na Bybit.',
   timeframe: '1d',
   defaultParams: {
     minScore: 20,
@@ -152,6 +153,19 @@ export const scanner10: PortfolioStrategyDefinition<Params> = {
   async run({ strategy, params }) {
     const stats = { opened: 0, closed: 0, updated: 0 };
 
+    if (canClose()) {
+      const retries = await prisma.signal.findMany({
+        where: { strategyId: strategy.id, status: 'CLOSED', execStatus: { in: EXIT_RETRY_STATUSES } },
+      });
+      for (const sig of retries) {
+        try {
+          await closePosition(sig, await fetchCurrentPrice(sig.symbol));
+        } catch (error) {
+          console.error(`[${scanner10.name}] erro a repetir saída ${sig.symbol}:`, error instanceof Error ? error.message : error);
+        }
+      }
+    }
+
     // 1) Posições abertas: vendas parciais/stop nas velas de 4h fechadas, fecho aos maxDays
     const open = await prisma.signal.findMany({ where: { strategyId: strategy.id, status: 'OPEN' } });
     for (const sig of open) {
@@ -169,6 +183,7 @@ export const scanner10: PortfolioStrategyDefinition<Params> = {
         const done = st.left <= 1e-9;
         const resultPct = blendedPct(st, sig.entryPrice, price);
         const newInfo = { ...info, left: st.left, fills: st.fills, lastH4: st.lastH4, stopped: st.stopped, realizedPct: blendedPct({ ...st, left: 0 }, sig.entryPrice, price) };
+        const real = canClose() && sig.execStatus != null && ['FILLED', 'PARTIAL'].includes(sig.execStatus);
         if (done) {
           const sold = st.fills.reduce((a, f) => a + f.frac, 0) || 1;
           const avgExit = st.fills.reduce((a, f) => a + f.frac * f.price, 0) / sold;
@@ -185,12 +200,23 @@ export const scanner10: PortfolioStrategyDefinition<Params> = {
             },
           });
           stats.closed++;
+          if (real) {
+            const fresh = await prisma.signal.findUnique({ where: { id: sig.id } });
+            if (fresh) await closePosition(fresh, price);
+          }
         } else {
           await prisma.signal.update({
             where: { id: sig.id },
             data: { extraInfo: JSON.stringify(newInfo), lastCheckedAt: new Date() },
           });
           stats.updated++;
+          // Tranches novas (alvos atingidos): venda parcial reduce-only na Bybit
+          if (real) {
+            for (const f of st.fills.slice(st0.fills.length)) {
+              const fresh = await prisma.signal.findUnique({ where: { id: sig.id } });
+              if (fresh) await reducePosition(fresh, f.frac, price);
+            }
+          }
         }
       } catch (error) {
         console.error(`[${scanner10.name}] erro a gerir ${sig.symbol}:`, error instanceof Error ? error.message : error);
@@ -224,12 +250,13 @@ export const scanner10: PortfolioStrategyDefinition<Params> = {
     const busy = new Set(stillOpen.map((s) => s.symbol));
     let openCount = stillOpen.length;
     const prices = new Map((await fetchAllPerps()).map((p) => [p.symbol, p.lastPrice]));
+    const tradeEntries = await canOpen(strategy.tradingOn);
     for (const it of scan.items) {
       if (it.score <= params.minScore || busy.has(it.symbol) || exclude.has(it.symbol)) continue;
       if (openCount >= params.maxPositions) break;
       const price = prices.get(it.symbol);
       if (!price || !Number.isFinite(price)) continue;
-      await prisma.signal.create({
+      const created = await prisma.signal.create({
         data: {
           symbol: it.symbol,
           direction: 'BUY',
@@ -269,7 +296,7 @@ export const scanner10: PortfolioStrategyDefinition<Params> = {
       busy.add(it.symbol);
       stats.opened++;
       openCount++;
-      // Só estudo: sem openPosition() — closePosition() da Bybit fecha a posição inteira e não serve para vendas parciais
+      if (tradeEntries) await openPosition(created);
     }
     return stats;
   },
