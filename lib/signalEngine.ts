@@ -238,8 +238,57 @@ export interface RunAllStrategiesOptions {
 }
 
 /** Corre as estratégias ativas e devolve o nº de posições abertas nesta corrida. */
+/**
+ * Regra do utilizador (28/12/2026) para todas as estratégias short: se o perpétuo tiver funding de hora a hora
+ * (fundingIntervalHour = 1) e a taxa atual for negativa (o short paga a cada hora), a posição fecha passada 1 hora
+ * desde a entrada — em papel e, se foi executada, também na Bybit.
+ */
+const NEG_HOURLY_FUNDING_EXIT_MS = 60 * 60_000;
+
+export async function closeShortsOnNegativeHourlyFunding(): Promise<number> {
+  const open = await prisma.signal.findMany({
+    where: { status: 'OPEN', direction: 'SELL', generatedAt: { lte: new Date(Date.now() - NEG_HOURLY_FUNDING_EXIT_MS) } },
+  });
+  if (!open.length) return 0;
+  const res = await fetch(`${process.env.BYBIT_BASE_URL || 'https://api.bybit.com'}/v5/market/tickers?category=linear`, { cache: 'no-store' });
+  const j = await res.json();
+  const neg = new Map<string, { rate: number; price: number }>();
+  for (const t of j?.result?.list ?? []) {
+    const rate = parseFloat(t.fundingRate);
+    if (t.fundingIntervalHour === '1' && Number.isFinite(rate) && rate < 0) neg.set(t.symbol, { rate, price: parseFloat(t.lastPrice) });
+  }
+  let closed = 0;
+  for (const sig of open) {
+    const f = neg.get(sig.symbol);
+    if (!f || !(f.price > 0)) continue;
+    const resultPct = ((f.price - sig.entryPrice) / sig.entryPrice) * -100;
+    const updated = await prisma.signal.update({
+      where: { id: sig.id },
+      data: {
+        status: 'CLOSED',
+        exitPrice: f.price,
+        exitAt: new Date(),
+        resultPct,
+        exitReason: `funding de 1h negativo (${(f.rate * 100).toFixed(4)}%)`,
+        lastCheckedAt: new Date(),
+      },
+    });
+    closed++;
+    console.log(`[Funding 1h] ${sig.strategyName} ${sig.symbol}: short fechado (funding ${(f.rate * 100).toFixed(4)}%, ${resultPct.toFixed(2)}%)`);
+    if (canClose() && updated.execStatus && ['FILLED', 'PARTIAL'].includes(updated.execStatus)) {
+      await closePosition(updated, f.price);
+    }
+  }
+  return closed;
+}
+
 export async function runAllStrategies(options: RunAllStrategiesOptions = {}): Promise<number> {
   await syncStrategies();
+  try {
+    await closeShortsOnNegativeHourlyFunding();
+  } catch (error) {
+    console.error('[Funding 1h] falhou:', error instanceof Error ? error.message : error);
+  }
 
   const dbStrategies = await prisma.strategy.findMany({
     where: options.only?.length ? { name: { in: options.only } } : { isActive: true },
