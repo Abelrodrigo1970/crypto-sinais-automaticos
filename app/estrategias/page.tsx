@@ -81,10 +81,10 @@ export default function EstrategiasPage() {
   const fetchPerf = async () => {
     try {
       setPerfLoading(true);
-      const res = await fetch('/api/strategy-performance');
+      const res = await fetch('/api/strategy-performance?current=1');
       if (res.ok) {
         const data = await res.json();
-        setPerf(Object.fromEntries((data.strategies as PerfRow[]).map((r) => [r.name, r])));
+        setPerf(Object.fromEntries((data.strategies as PerfRow[]).map((r) => [r.code, r])));
       }
     } catch {
       /* sem histórico */

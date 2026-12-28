@@ -100,6 +100,7 @@ export default function StrategyPerformance({ dateFrom, dateTo }: { dateFrom: st
     if (dateTo) p.set('dateTo', dateTo);
     p.set('feePct', String(feePct));
     p.set('slipPct', String(slipPct));
+    p.set('current', '1');
     setLoading(true);
     fetch(`/api/strategy-performance?${p.toString()}`)
       .then((r) => r.json())

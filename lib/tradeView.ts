@@ -25,7 +25,10 @@ export type Trade = {
 export type Stat = { n: number; mean: number; median: number; winRate: number; sum: number; best: number; worst: number } | null;
 
 export type PerfRow = {
+  /** Nome de exibição */
   name: string;
+  /** Código da estratégia no registo */
+  code: string;
   signals: number;
   days: number;
   closed: Stat;

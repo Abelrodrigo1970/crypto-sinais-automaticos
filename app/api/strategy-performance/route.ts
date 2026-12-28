@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
 import { tradingConfig } from '@/lib/bybitTrading';
 import { fetchFunding } from '@/lib/bybitFunding';
+import { STRATEGIES } from '@/lib/strategies';
 
 export const dynamic = 'force-dynamic';
 
@@ -80,9 +81,11 @@ export async function GET(request: NextRequest) {
     const dateTo = sp.get('dateTo');
     const feeSide = num(sp.get('feePct'), DEFAULT_FEE_PCT);
     const slipSide = num(sp.get('slipPct'), DEFAULT_SLIP_PCT);
-    const where: { generatedAt?: { gte?: Date; lte?: Date }; strategyName?: string } = {};
+    const where: { generatedAt?: { gte?: Date; lte?: Date }; strategy?: { name: string | { in: string[] } } } = {};
+    // strategy=CÓDIGO: só essa estratégia; current=1: só as que existem no registo (sem as retiradas)
     const onlyStrategy = sp.get('strategy');
-    if (onlyStrategy) where.strategyName = onlyStrategy;
+    if (onlyStrategy) where.strategy = { name: onlyStrategy };
+    else if (sp.get('current') === '1') where.strategy = { name: { in: STRATEGIES.map((x) => x.name) } };
     if (dateFrom || dateTo) {
       where.generatedAt = {};
       if (dateFrom) where.generatedAt.gte = new Date(`${dateFrom}T00:00:00Z`);
@@ -94,6 +97,7 @@ export async function GET(request: NextRequest) {
       select: {
         id: true, symbol: true, direction: true, strategyName: true, status: true, generatedAt: true, exitAt: true,
         entryPrice: true, exitPrice: true, resultPct: true, exitReason: true, extraInfo: true, execStatus: true, execResultPct: true,
+        strategy: { select: { name: true, displayName: true } },
       },
     });
 
@@ -130,6 +134,7 @@ export async function GET(request: NextRequest) {
     const defaultPct = tradingConfig().positionPct;
     const now = Date.now();
     const byStrategy = new Map<string, PerfTrade[]>();
+    const names = new Map<string, string>();
     for (const s of signals) {
       let info: Record<string, any> = {};
       try {
@@ -197,19 +202,24 @@ export async function GET(request: NextRequest) {
         executed,
         left,
       };
-      if (!byStrategy.has(s.strategyName)) byStrategy.set(s.strategyName, []);
-      byStrategy.get(s.strategyName)!.push(t);
+      // agrupa pelo código da estratégia (o nome denormalizado no sinal pode ser antigo)
+      const code = s.strategy.name;
+      names.set(code, s.strategy.displayName);
+      if (!byStrategy.has(code)) byStrategy.set(code, []);
+      byStrategy.get(code)!.push(t);
     }
 
     const capital = (ts: PerfTrade[], k: 'resultPct' | 'grossPct' = 'resultPct') => ts.reduce((a, t) => a + ((t[k] as number) * t.weightPct) / 100, 0);
     const avg = (ts: PerfTrade[], f: (t: PerfTrade) => number) => (ts.length ? ts.reduce((a, t) => a + f(t), 0) / ts.length : 0);
-    const strategies = Array.from(byStrategy.entries()).map(([name, trades]) => {
+    const strategies = Array.from(byStrategy.entries()).map(([code, trades]) => {
+      const name = names.get(code) ?? code;
       const closed = trades.filter((t) => t.status === 'CLOSED' && t.resultPct != null);
       const open = trades.filter((t) => t.status === 'OPEN' && t.resultPct != null);
       const all = [...closed, ...open];
       const days = Array.from(new Set(trades.map((t) => t.openedAt.slice(0, 10)))).length;
       return {
         name,
+        code,
         signals: trades.length,
         days,
         closed: stats(closed.map((t) => t.resultPct as number)),

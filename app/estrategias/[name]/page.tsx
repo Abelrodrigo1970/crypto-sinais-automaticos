@@ -71,7 +71,7 @@ export default function StrategyDetailPage({ params }: { params: { name: string 
       .then((r) => r.json())
       .then((d) => {
         if (d.error) setError(d.error);
-        else setRow((d.strategies as PerfRow[]).find((x) => x.name === name) ?? null);
+        else setRow((d.strategies as PerfRow[]).find((x) => x.code === name) ?? null);
       })
       .catch((e) => setError(String(e)))
       .finally(() => setLoading(false));
