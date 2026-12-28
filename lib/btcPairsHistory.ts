@@ -139,3 +139,45 @@ export function ensureWeeklyBtcSnapshots(): Promise<number> {
   });
   return running;
 }
+
+const H4 = 4 * HOUR;
+/** Listas de 4 em 4 horas: quantas para trás se recuperam se o cron falhar */
+const H4_BACKFILL = 6;
+
+let running4h: Promise<number> | null = null;
+
+/**
+ * Lista a cada 4 horas (00, 04, 08, 12, 16 e 20 UTC), guardada no histórico com kind "4h" para estratégias/alertas.
+ * Chamada pelo cron de hora a hora; recupera até 24h de listas em falta. Os instantes das listas semanais ficam de fora.
+ */
+export function ensure4hBtcSnapshots(): Promise<number> {
+  if (running4h) return running4h;
+  running4h = (async () => {
+    const now = Date.now() - 5 * 60_000; // a vela de 1h que fecha no instante já tem de existir
+    const last = Math.floor(now / H4) * H4;
+    const slots = Array.from({ length: H4_BACKFILL }, (_, i) => last - i * H4);
+    const weekly = new Set(mondaysAt1Lisbon(slots[slots.length - 1], last));
+    const have = new Set(
+      (await prisma.btcPairsSnapshot.findMany({ where: { takenAt: { in: slots.map((t) => new Date(t)) } }, select: { takenAt: true } })).map(
+        (s) => s.takenAt.getTime()
+      )
+    );
+    const missing = slots.filter((t) => !have.has(t) && !weekly.has(t));
+    if (!missing.length) return 0;
+    const built = await buildSnapshots(missing);
+    let created = 0;
+    for (const [t, snap] of built) {
+      await prisma.btcPairsSnapshot.upsert({
+        where: { takenAt: new Date(t) },
+        create: { takenAt: new Date(t), kind: '4h', btcPrice: snap.btcPrice, count: snap.pairs.length, data: JSON.stringify(snap.pairs) },
+        update: {},
+      });
+      created++;
+    }
+    console.log(`[Pares BTC] ${created} listas de 4h criadas (${missing.map((t) => new Date(t).toISOString().slice(0, 16)).join(', ')})`);
+    return created;
+  })().finally(() => {
+    running4h = null;
+  });
+  return running4h;
+}

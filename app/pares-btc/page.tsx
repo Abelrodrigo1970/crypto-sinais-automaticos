@@ -11,6 +11,7 @@ type Row = BtcPair & { since: number | null };
 interface SnapshotMeta {
   id: string;
   takenAt: string;
+  kind?: string;
   btcPrice: number;
   count: number;
 }
@@ -150,16 +151,32 @@ export default function ParesBtcPage() {
               className="px-2 py-2 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
             >
               <option value="">Agora (ao vivo)</option>
-              {snapshots.map((s) => (
-                <option key={s.id} value={s.id}>
-                  Semana de {fmtWeek(s.takenAt)}
-                </option>
-              ))}
+              {snapshots.some((s) => s.kind === '4h') && (
+                <optgroup label="A cada 4 horas">
+                  {snapshots
+                    .filter((s) => s.kind === '4h')
+                    .slice(0, 84)
+                    .map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {fmtWeek(s.takenAt)}
+                      </option>
+                    ))}
+                </optgroup>
+              )}
+              <optgroup label="Semanais">
+                {snapshots
+                  .filter((s) => s.kind !== '4h')
+                  .map((s) => (
+                    <option key={s.id} value={s.id}>
+                      Semana de {fmtWeek(s.takenAt)}
+                    </option>
+                  ))}
+              </optgroup>
             </select>
           </label>
           <span className="text-xs text-gray-500 dark:text-gray-400">
             {snapshots.length
-              ? 'Uma lista nova todas as segundas-feiras à 01:00 (hora de Lisboa), desde 1 de setembro.'
+              ? 'Histórico: uma lista a cada 4 horas (00, 04, 08, 12, 16 e 20 UTC; mostra as últimas 2 semanas) e uma semanal à segunda-feira 01:00 de Lisboa, desde 1 de setembro.'
               : 'O histórico semanal está a ser criado; volta daqui a alguns minutos.'}
           </span>
         </div>

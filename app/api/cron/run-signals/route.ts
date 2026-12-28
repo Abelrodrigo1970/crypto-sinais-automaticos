@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { runAllStrategies } from '@/lib/signalEngine';
 import { update24hResults, updateMissingHighLow24h } from '@/lib/update24hResults';
-import { ensureWeeklyBtcSnapshots } from '@/lib/btcPairsHistory';
+import { ensure4hBtcSnapshots, ensureWeeklyBtcSnapshots } from '@/lib/btcPairsHistory';
 
 /**
  * Executa sinais em background (fire-and-forget).
@@ -16,6 +16,8 @@ async function runSignalsInBackground(hour: number, minute: number): Promise<voi
 
     // Lista semanal dos pares BTC (segunda-feira 01:00 de Lisboa); só trabalha quando falta uma
     await ensureWeeklyBtcSnapshots().catch((e) => console.error('[Pares BTC] erro nas listas semanais:', e));
+    // Lista de 4 em 4 horas (00/04/08/12/16/20 UTC) para o histórico
+    await ensure4hBtcSnapshots().catch((e) => console.error('[Pares BTC] erro nas listas de 4h:', e));
 
     let updateHighLow = { updated: 0, errors: 0 };
     if (hour === 8 && minute < 10) {
