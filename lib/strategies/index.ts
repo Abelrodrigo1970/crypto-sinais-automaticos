@@ -14,7 +14,7 @@ import { shortWeak } from './shortWeak';
  */
 // 23/12/2026: Pump24 Top1, RSI queda de 70 e RSI 60 top 11–30 retiradas (frágeis no backtest de 2 anos);
 // 27/12/2026: Momentum de resíduos retirado (em papel −1,74%/trade desde out/2026).
-// Pullback forte fica só a fechar as posições abertas (pode ter ordens reais), sem entradas novas.
+// Pullback forte reativado em papel a 28/12/2026.
 export const STRATEGIES: AnyStrategyDefinition[] = [rsi2, ibs, rma, pullback, delev, scanner10, shortWeak];
 
 export function getStrategyDefinition(name: string): AnyStrategyDefinition | undefined {
