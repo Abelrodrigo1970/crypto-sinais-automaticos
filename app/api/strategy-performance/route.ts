@@ -80,7 +80,9 @@ export async function GET(request: NextRequest) {
     const dateTo = sp.get('dateTo');
     const feeSide = num(sp.get('feePct'), DEFAULT_FEE_PCT);
     const slipSide = num(sp.get('slipPct'), DEFAULT_SLIP_PCT);
-    const where: { generatedAt?: { gte?: Date; lte?: Date } } = {};
+    const where: { generatedAt?: { gte?: Date; lte?: Date }; strategyName?: string } = {};
+    const onlyStrategy = sp.get('strategy');
+    if (onlyStrategy) where.strategyName = onlyStrategy;
     if (dateFrom || dateTo) {
       where.generatedAt = {};
       if (dateFrom) where.generatedAt.gte = new Date(`${dateFrom}T00:00:00Z`);

@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import Header from '@/components/Header';
 import Disclaimer from '@/components/Disclaimer';
+import { PerfRow, TRADE_USDT, execLabel, fmtDate, fmtHours, pct, tone, usd, usdtOf } from '@/lib/tradeView';
 
 interface Strategy {
   id: string;
@@ -35,7 +36,8 @@ interface TradingStatus {
 
 export default function EstrategiasPage() {
   const [strategies, setStrategies] = useState<Strategy[]>([]);
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [perf, setPerf] = useState<Record<string, PerfRow>>({});
+  const [perfLoading, setPerfLoading] = useState(true);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState<string | null>(null);
   const [message, setMessage] = useState('');
@@ -68,11 +70,6 @@ export default function EstrategiasPage() {
       const data = await response.json();
       if (response.ok) {
         setStrategies(data.strategies);
-        setDrafts(
-          Object.fromEntries(
-            data.strategies.map((s: Strategy) => [s.id, JSON.stringify(JSON.parse(s.params || '{}'), null, 2)])
-          )
-        );
       }
     } catch (error) {
       console.error('Erro ao buscar estratégias:', error);
@@ -81,12 +78,28 @@ export default function EstrategiasPage() {
     }
   };
 
+  const fetchPerf = async () => {
+    try {
+      setPerfLoading(true);
+      const res = await fetch('/api/strategy-performance');
+      if (res.ok) {
+        const data = await res.json();
+        setPerf(Object.fromEntries((data.strategies as PerfRow[]).map((r) => [r.name, r])));
+      }
+    } catch {
+      /* sem histórico */
+    } finally {
+      setPerfLoading(false);
+    }
+  };
+
   useEffect(() => {
     fetchStrategies();
     fetchTrading();
+    fetchPerf();
   }, []);
 
-  const save = async (strategy: Strategy, body: { isActive?: boolean; tradingOn?: boolean; params?: unknown }) => {
+  const save = async (strategy: Strategy, body: { isActive?: boolean; tradingOn?: boolean }) => {
     try {
       setSaving(strategy.id);
       const response = await fetch('/api/strategies', {
@@ -105,15 +118,6 @@ export default function EstrategiasPage() {
     } finally {
       setSaving(null);
       setTimeout(() => setMessage(''), 4000);
-    }
-  };
-
-  const saveParams = (strategy: Strategy) => {
-    try {
-      const params = JSON.parse(drafts[strategy.id] || '{}');
-      save(strategy, { params });
-    } catch {
-      setMessage('Parâmetros inválidos: tem de ser JSON.');
     }
   };
 
@@ -247,22 +251,7 @@ export default function EstrategiasPage() {
                   </div>
                 </div>
 
-                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                  Parâmetros (JSON)
-                </label>
-                <textarea
-                  value={drafts[strategy.id] ?? ''}
-                  onChange={(e) => setDrafts({ ...drafts, [strategy.id]: e.target.value })}
-                  rows={6}
-                  className="w-full font-mono text-sm p-3 rounded-lg border border-gray-300 dark:border-gray-600 bg-gray-50 dark:bg-gray-900 text-gray-900 dark:text-gray-100"
-                />
-                <button
-                  onClick={() => saveParams(strategy)}
-                  disabled={saving === strategy.id}
-                  className="mt-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white font-medium rounded-lg"
-                >
-                  Guardar parâmetros
-                </button>
+                <StrategyHistory row={perf[strategy.name]} loading={perfLoading} name={strategy.name} />
               </div>
             ))}
           </div>
@@ -270,6 +259,92 @@ export default function EstrategiasPage() {
 
         <Disclaimer />
       </main>
+    </div>
+  );
+}
+
+function StrategyHistory({ row, loading, name }: { row?: PerfRow; loading: boolean; name: string }) {
+  const link = (
+    <a
+      href={`/estrategias/${encodeURIComponent(name)}`}
+      target="_blank"
+      rel="noopener"
+      className="inline-flex items-center gap-1 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded-lg"
+    >
+      Histórico e métricas ↗
+    </a>
+  );
+  if (loading) return <p className="text-sm text-gray-500 dark:text-gray-400">A carregar histórico…</p>;
+  if (!row || row.trades.length === 0)
+    return (
+      <div className="flex items-center justify-between gap-4">
+        <p className="text-sm text-gray-500 dark:text-gray-400">Ainda sem trades.</p>
+        {link}
+      </div>
+    );
+  const closed = row.trades.filter((t) => t.status === 'CLOSED' && t.resultPct != null);
+  const open = row.trades.filter((t) => t.status === 'OPEN');
+  const closedUsd = closed.reduce((a, t) => a + usdtOf(t), 0);
+  const openUsd = open.reduce((a, t) => a + usdtOf(t), 0);
+  const recent = row.trades.slice(0, 8);
+  return (
+    <div>
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 mb-4">
+        <Kpi label="Trades" value={`${row.trades.length}`} sub={`${closed.length} fechados · ${open.length} abertos`} />
+        <Kpi label="Acerto (fechados)" value={row.closed ? `${row.closed.winRate.toFixed(0)}%` : '—'} />
+        <Kpi label="Média por trade" value={pct(row.closed?.mean)} cls={tone(row.closed?.mean)} />
+        <Kpi label={`Fechados (${TRADE_USDT} USDT/trade)`} value={usd(closedUsd)} cls={tone(closedUsd)} />
+        <Kpi label="Abertos agora" value={usd(openUsd)} cls={tone(openUsd)} />
+        <Kpi label="Duração mediana" value={fmtHours(row.medianHoursClosed)} />
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="text-left text-gray-500 dark:text-gray-400 border-b border-gray-200 dark:border-gray-700">
+              <th className="py-1 pr-3">Abertura</th>
+              <th className="py-1 pr-3">Símbolo</th>
+              <th className="py-1 pr-3">Lado</th>
+              <th className="py-1 pr-3">Estado</th>
+              <th className="py-1 pr-3 text-right">Resultado</th>
+              <th className="py-1 pr-3 text-right">USDT</th>
+              <th className="py-1 pr-3 text-right">Duração</th>
+              <th className="py-1">Execução</th>
+            </tr>
+          </thead>
+          <tbody>
+            {recent.map((t) => (
+              <tr key={t.id} className="border-b border-gray-100 dark:border-gray-700/50">
+                <td className="py-1 pr-3 whitespace-nowrap text-gray-700 dark:text-gray-300">{fmtDate(t.openedAt)}</td>
+                <td className="py-1 pr-3 font-medium text-gray-900 dark:text-white">{t.symbol.replace(/USDT$/, '')}</td>
+                <td className={`py-1 pr-3 ${t.direction === 'BUY' ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'}`}>
+                  {t.direction === 'BUY' ? 'Long' : 'Short'}
+                </td>
+                <td className="py-1 pr-3 text-gray-700 dark:text-gray-300">{t.status === 'OPEN' ? 'aberto' : 'fechado'}</td>
+                <td className={`py-1 pr-3 text-right ${tone(t.resultPct)}`}>{pct(t.resultPct)}</td>
+                <td className={`py-1 pr-3 text-right ${tone(t.resultPct)}`}>{t.resultPct == null ? '—' : usd(usdtOf(t))}</td>
+                <td className="py-1 pr-3 text-right text-gray-700 dark:text-gray-300">{fmtHours(t.hours)}</td>
+                <td className="py-1 text-gray-500 dark:text-gray-400">{execLabel(t.execStatus)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="flex items-center justify-between gap-4 mt-3">
+        <p className="text-xs text-gray-500 dark:text-gray-400">
+          Últimos {recent.length} de {row.trades.length}. Resultados líquidos de comissões, slippage e funding.
+        </p>
+        {link}
+      </div>
+    </div>
+  );
+}
+
+function Kpi({ label, value, sub, cls = 'text-gray-900 dark:text-white' }: { label: string; value: string; sub?: string; cls?: string }) {
+  return (
+    <div className="rounded-lg bg-gray-50 dark:bg-gray-900 p-3">
+      <div className="text-xs text-gray-500 dark:text-gray-400">{label}</div>
+      <div className={`text-lg font-semibold ${cls}`}>{value}</div>
+      {sub && <div className="text-xs text-gray-500 dark:text-gray-400">{sub}</div>}
     </div>
   );
 }
