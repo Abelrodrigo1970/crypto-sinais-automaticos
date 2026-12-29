@@ -1,5 +1,6 @@
 import { prisma } from '../db';
-import { fetchCandles } from '../marketData';
+import { fetchCandles, fetchCurrentPrice } from '../marketData';
+import { EXIT_RETRY_STATUSES, canClose, canOpen, closePosition, openPosition, settleExchangeTpsl } from '../bybitTrading';
 import { fetchAllPerps, mapLimit } from './scanner10';
 import { entryAt, findExit, pnlUsd, type Bar } from './velaFundoCalc';
 import type { PortfolioStrategyDefinition } from './types';
@@ -78,17 +79,23 @@ function indexOf(bars: Bar[], time: number): number {
 /**
  * vela_de_fundo 1h, só em papel. O backtest usa uma ordem stop no máximo de C1 e stop/alvo tocados dentro
  * da vela; aqui o motor (que corre de hora a hora) reproduz isso com as velas de 1h fechadas: a entrada e a
- * saída ficam aos preços que o backtest usaria. Nunca envia ordens para a Bybit, mesmo com tradingOn ligado.
+ * saída ficam aos preços que o backtest usaria.
+ *
+ * Bybit (29/12/2026, pedido do utilizador; com tradingOn e as chaves ligadas): só entra quando a vela de entrada é
+ * a última vela fechada (sinal da última hora), o preço atual ainda está acima do stop e no máximo 1× o tamanho de
+ * C1 acima da entrada, e não há outra posição executada nessa moeda. Compra a mercado (IOC) com o stop e o alvo do
+ * sinal colocados na Bybit na própria ordem (disparam a qualquer hora). Quando a regra em papel sai, confirma pelo
+ * tamanho da posição: já fechada → CLOSED ao preço da regra; ainda aberta → fecha a mercado.
  */
 export const velaFundo: PortfolioStrategyDefinition<Params> = {
   kind: 'portfolio',
   name: 'VELA_DE_FUNDO_1H',
-  displayName: 'vela_de_fundo 1h (top 50, papel)',
+  displayName: 'vela_de_fundo 1h (top 50)',
   description:
     'Long em velas de 1h nas 50 moedas da lista vf_1h_top50. C1 = vela com mínimo abaixo dos mínimos das 10 anteriores. ' +
     'Compra se a vela seguinte passar o máximo de C1 (ordem stop, só nessa vela), ao preço max(abertura, máximo de C1). ' +
     'Stop no mínimo de C1 − 2× o tamanho de C1; alvo na entrada + 6× o tamanho de C1; sem limite de stop. ' +
-    'Uma posição por moeda. Só em papel, 100 USDT simulados por trade.',
+    'Uma posição por moeda. Com Bybit ON: entra só em sinais da última hora (preço ainda abaixo de entrada + 1× C1), com stop e alvo colocados na Bybit.',
   timeframe: '1h',
   defaultParams: {
     lookN: 10,
@@ -106,6 +113,21 @@ export const velaFundo: PortfolioStrategyDefinition<Params> = {
 
   async run({ strategy, params }) {
     const stats = { opened: 0, closed: 0, updated: 0 };
+    const tradeEntries = await canOpen(strategy.tradingOn);
+
+    // saídas reais que ficaram por fazer
+    if (canClose()) {
+      const retries = await prisma.signal.findMany({
+        where: { strategyId: strategy.id, status: 'CLOSED', execStatus: { in: EXIT_RETRY_STATUSES } },
+      });
+      for (const sig of retries) {
+        try {
+          await closePosition(sig, await fetchCurrentPrice(sig.symbol));
+        } catch (error) {
+          console.error(`[${velaFundo.name}] saída ${sig.symbol}:`, error instanceof Error ? error.message : error);
+        }
+      }
+    }
     const p = { lookN: params.lookN, slMult: params.slMult, tpMult: params.tpMult, slMax: params.slMax };
     const usd = params.usdPerTrade;
 
@@ -169,6 +191,10 @@ export const velaFundo: PortfolioStrategyDefinition<Params> = {
           stats.closed++;
           openCount--;
           freeAfter = ex.index;
+          if (canClose() && pos.execStatus && ['FILLED', 'PARTIAL'].includes(pos.execStatus)) {
+            const closedSig = await prisma.signal.findUnique({ where: { id: pos.id } });
+            if (closedSig) await settleExchangeTpsl(closedSig, ex.price, await fetchCurrentPrice(symbol));
+          }
         } else {
           // última saída desta moeda (para não sobrepor posições, como no backtest)
           const last = await prisma.signal.findFirst({
@@ -194,7 +220,8 @@ export const velaFundo: PortfolioStrategyDefinition<Params> = {
           const rngPct = ((e.c1High - e.c1Low) / e.entry) * 100;
           const info = {
             source: 'bybit',
-            papel: true,
+            papel: !tradeEntries,
+            exchangeTpsl: tradeEntries,
             usdSimulado: usd,
             sizePct: 1,
             c1Bar: bars[k - 1].timestamp,
@@ -206,7 +233,7 @@ export const velaFundo: PortfolioStrategyDefinition<Params> = {
             barTime: bars[k].timestamp,
             ...(ex ? { pnlUsd: +pnlUsd(e.entry, ex.price, usd, params.feePct).toFixed(2), exitBar: bars[ex.index].timestamp } : {}),
           };
-          await prisma.signal.create({
+          const created = await prisma.signal.create({
             data: {
               symbol,
               direction: 'BUY',
@@ -235,6 +262,24 @@ export const velaFundo: PortfolioStrategyDefinition<Params> = {
           stats.opened++;
           if (!ex) {
             openCount++;
+            // Bybit: só sinais da última vela fechada e com o preço ainda perto da entrada
+            if (tradeEntries) {
+              const fresh = k === bars.length - 1 && bars[k].timestamp === lastClosedBar;
+              let reason: string | null = fresh ? null : 'Sinal de uma vela anterior (só entra na Bybit na hora do sinal)';
+              let live = 0;
+              if (!reason) {
+                live = await fetchCurrentPrice(symbol);
+                const rng = e.c1High - e.c1Low;
+                if (live <= e.stop * 1.002) reason = `Preço ${live} já no stop (${e.stop.toPrecision(5)})`;
+                else if (live >= e.target) reason = `Preço ${live} já no alvo`;
+                else if (live > e.entry + rng) reason = `Preço ${live} fugiu da entrada (${e.entry.toPrecision(5)} + 1× C1)`;
+              }
+              if (reason) {
+                await prisma.signal.update({ where: { id: created.id }, data: { execStatus: 'SKIPPED', execError: reason } });
+              } else {
+                await openPosition(created, live, { tpsl: { stop: e.stop, target: e.target } });
+              }
+            }
             return; // posição aberta: mais nenhuma entrada nesta moeda
           }
           stats.closed++;

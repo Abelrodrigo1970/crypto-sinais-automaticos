@@ -140,6 +140,9 @@ export interface PlaceOrderInput {
   reduceOnly: boolean;
   /** Idempotência: a Bybit rejeita um segundo orderLinkId igual */
   orderLinkId: string;
+  /** Stop e alvo ligados a esta ordem (modo Partial: valem só para a quantidade desta ordem, saída a mercado) */
+  takeProfit?: string;
+  stopLoss?: string;
 }
 
 export async function placeIocOrder(input: PlaceOrderInput): Promise<{ orderId: string }> {
@@ -154,6 +157,13 @@ export async function placeIocOrder(input: PlaceOrderInput): Promise<{ orderId: 
     reduceOnly: input.reduceOnly,
     positionIdx: 0,
     orderLinkId: input.orderLinkId,
+    ...(input.takeProfit || input.stopLoss
+      ? {
+          tpslMode: 'Partial',
+          ...(input.takeProfit ? { takeProfit: input.takeProfit, tpOrderType: 'Market', tpTriggerBy: 'LastPrice' } : {}),
+          ...(input.stopLoss ? { stopLoss: input.stopLoss, slOrderType: 'Market', slTriggerBy: 'LastPrice' } : {}),
+        }
+      : {}),
   });
 }
 

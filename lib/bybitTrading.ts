@@ -90,14 +90,19 @@ function errText(error: unknown): string {
 let openQueue: Promise<void> = Promise.resolve();
 
 /** Abre na Bybit a posição de um sinal acabado de criar */
-export function openPosition(sig: Signal, refPrice?: number): Promise<void> {
-  const run = openQueue.then(() => openPositionNow(sig, refPrice));
+export interface OpenOptions {
+  /** Stop e alvo colocados na Bybit com a entrada (disparam a qualquer hora, não só quando o motor corre) */
+  tpsl?: { stop: number; target: number };
+}
+
+export function openPosition(sig: Signal, refPrice?: number, opts: OpenOptions = {}): Promise<void> {
+  const run = openQueue.then(() => openPositionNow(sig, refPrice, opts));
   openQueue = run.catch(() => undefined);
   return run;
 }
 
 /** refPrice: preço de referência para o limite e a quantidade (por omissão o preço de entrada do sinal) */
-async function openPositionNow(sig: Signal, refPrice?: number): Promise<void> {
+async function openPositionNow(sig: Signal, refPrice?: number, opts: OpenOptions = {}): Promise<void> {
   const cfg = tradingConfig();
   const skip = (reason: string) =>
     prisma.signal.update({ where: { id: sig.id }, data: { execStatus: 'SKIPPED', execError: reason } });
@@ -115,6 +120,18 @@ async function openPositionNow(sig: Signal, refPrice?: number): Promise<void> {
   });
   if (opposite) {
     await skip(`Já há uma posição ${sig.direction === 'BUY' ? 'short' : 'long'} executada em ${sig.symbol} (${opposite.strategyName})`);
+    return;
+  }
+
+  // Posições com stop/alvo na Bybit (vela_de_fundo) não podem partilhar o símbolo com outra posição executada:
+  // o stop/alvo e a confirmação do fecho pelo tamanho da posição deixavam de ser fiáveis.
+  const sameSymbol = await prisma.signal.findMany({
+    where: { symbol: sig.symbol, execStatus: { in: OPEN_EXEC }, id: { not: sig.id } },
+    select: { strategyName: true, extraInfo: true },
+  });
+  const tpslHolder = sameSymbol.find((s) => (s.extraInfo ?? '').includes('"exchangeTpsl":true'));
+  if (tpslHolder || (opts.tpsl && sameSymbol.length)) {
+    await skip(`Já há uma posição executada em ${sig.symbol} (${(tpslHolder ?? sameSymbol[0]).strategyName})`);
     return;
   }
 
@@ -159,6 +176,9 @@ async function openPositionNow(sig: Signal, refPrice?: number): Promise<void> {
       price: fmt(limit, rules.tickSize),
       reduceOnly: false,
       orderLinkId: linkId,
+      ...(opts.tpsl
+        ? { stopLoss: fmt(roundDown(opts.tpsl.stop, rules.tickSize), rules.tickSize), takeProfit: fmt(roundUp(opts.tpsl.target, rules.tickSize), rules.tickSize) }
+        : {}),
     });
     const fill = await waitFill(sig.symbol, linkId);
     if (!fill || fill.cumExecQty <= 0) {
@@ -304,6 +324,36 @@ export async function reducePosition(sig: Signal, frac: number, price: number): 
       data: { execExitAttempts: attempt, execError: `Venda parcial: ${errText(error)}` },
     });
   }
+}
+
+/**
+ * Posição com stop/alvo na Bybit: quando a regra da estratégia já saiu, confirma pelo tamanho da posição.
+ * Sem posição → a Bybit já executou o stop/alvo (fica com o preço da regra); com posição → fecha a mercado.
+ */
+export async function settleExchangeTpsl(sig: Signal, rulePrice: number, livePrice: number): Promise<void> {
+  if (!sig.execQty || !sig.execEntryPrice) return;
+  try {
+    const rules = await getInstrumentRules(sig.symbol);
+    const held = await getPositionSize(sig.symbol);
+    if (held < rules.minOrderQty) {
+      const sell = sig.direction === 'BUY';
+      await prisma.signal.update({
+        where: { id: sig.id },
+        data: {
+          execStatus: 'CLOSED',
+          execExitQty: sig.execQty,
+          execExitPrice: rulePrice,
+          execResultPct: ((rulePrice - sig.execEntryPrice) / sig.execEntryPrice) * 100 * (sell ? 1 : -1),
+          execError: null,
+        },
+      });
+      return;
+    }
+  } catch (error) {
+    await prisma.signal.update({ where: { id: sig.id }, data: { execStatus: 'EXIT_FAILED', execError: `${errText(error)} (repete na próxima corrida)` } });
+    return;
+  }
+  await closePosition(sig, livePrice);
 }
 
 export const EXIT_RETRY_STATUSES = ['EXIT_FAILED', 'EXIT_PARTIAL'];
