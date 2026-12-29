@@ -7,7 +7,7 @@ import { openPosition, tradingConfig } from '@/lib/bybitTrading';
 export const dynamic = 'force-dynamic';
 
 /** Estratégias sem gestão de saída na Bybit (uma posição real ficaria órfã) */
-const NOT_EXECUTABLE = ['VELA_DE_FUNDO_1H']; // entra só pelo motor (sinal da última hora, com stop/alvo na Bybit)
+const NOT_EXECUTABLE = ['VELA_DE_FUNDO_1H', 'TOP20_BTC_30D']; // entra só pelo motor (sinal da última hora, com stop/alvo na Bybit)
 
 /**
  * Envia para a Bybit a entrada de um sinal OPEN já existente que ainda não foi executado (teste da execução real).

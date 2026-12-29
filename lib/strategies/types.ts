@@ -81,6 +81,10 @@ export interface StrategyDefinition<P extends Record<string, unknown> = Record<s
  */
 export interface PortfolioStrategyDefinition<P extends Record<string, unknown> = Record<string, unknown>> {
   kind: 'portfolio';
+  /** Só em papel: nunca envia ordens Bybit (o botão Bybit fica escondido) */
+  paperOnly?: boolean;
+  /** Fica ativa logo que é criada na BD */
+  createActive?: boolean;
   name: string;
   displayName: string;
   description: string;

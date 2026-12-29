@@ -20,6 +20,7 @@ export async function GET() {
         timeframe: def.timeframe,
         universe: def.universe ?? null,
         kind: 'kind' in def ? def.kind : 'signal',
+        paperOnly: 'paperOnly' in def && def.paperOnly === true,
         defaultParams: def.defaultParams,
       };
     });

@@ -26,7 +26,7 @@ export async function syncStrategies(): Promise<void> {
         displayName: def.displayName,
         description: def.description,
         params: JSON.stringify(def.defaultParams),
-        isActive: false,
+        isActive: 'createActive' in def && def.createActive === true,
       },
       update: { displayName: def.displayName, description: def.description },
     });

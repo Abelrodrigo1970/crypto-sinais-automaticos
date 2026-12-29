@@ -16,6 +16,7 @@ interface Strategy {
   timeframe: string;
   universe: { types?: string[]; minTurnover24h?: number } | null;
   kind?: 'signal' | 'portfolio';
+  paperOnly?: boolean;
 }
 
 interface TradingStatus {
@@ -238,6 +239,11 @@ export default function EstrategiasPage() {
                   >
                     {strategy.isActive ? 'Ativa' : 'Inativa'}
                   </button>
+                  {strategy.paperOnly ? (
+                    <span className="px-4 py-2 rounded-lg text-sm text-center bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-300" title="Esta estratégia não envia ordens Bybit">
+                      Só papel
+                    </span>
+                  ) : (
                   <button
                     onClick={() => save(strategy, { tradingOn: !strategy.tradingOn })}
                     disabled={saving === strategy.id}
@@ -248,6 +254,7 @@ export default function EstrategiasPage() {
                   >
                     {strategy.tradingOn ? 'Bybit: ordens ON' : 'Bybit: ordens OFF'}
                   </button>
+                  )}
                   </div>
                 </div>
 
