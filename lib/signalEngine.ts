@@ -41,6 +41,13 @@ export async function syncStrategies(): Promise<void> {
           data: {
             params: JSON.stringify({
               ...stored,
+              // parâmetros que a nova versão também repõe (ex.: stop/alvo/filtros da regra)
+              ...Object.fromEntries(
+                (((def.defaultParams as Record<string, unknown>).syncKeys as string[] | undefined) ?? []).map((k) => [
+                  k,
+                  (def.defaultParams as Record<string, unknown>)[k],
+                ])
+              ),
               includeSymbols: (def.defaultParams as Record<string, unknown>).includeSymbols,
               listVersion,
             }),
