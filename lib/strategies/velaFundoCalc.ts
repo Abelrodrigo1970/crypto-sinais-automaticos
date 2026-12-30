@@ -9,6 +9,7 @@
  * - Saídas verificadas a partir da vela seguinte à de entrada; o stop é testado antes do alvo
  *   (sai a min(stop, abertura) quando abre abaixo do stop; o alvo sai ao preço do alvo).
  * - Uma posição de cada vez por moeda: nova entrada só numa vela posterior à vela de saída.
+ * - Filtro opcional (30/12/2026): C1 só conta se o seu mínimo estiver ≥ dropPct% abaixo do máximo das dropHours velas anteriores.
  */
 
 export interface Bar {
@@ -25,6 +26,9 @@ export interface VfParams {
   tpMult: number;
   /** Stop máximo em % da entrada (0 = sem limite) */
   slMax: number;
+  /** Só aceita C1 se o mínimo de C1 estiver pelo menos dropPct% abaixo do máximo das dropHours velas anteriores (0 = sem filtro) */
+  dropPct?: number;
+  dropHours?: number;
 }
 
 export interface VfEntry {
@@ -52,6 +56,12 @@ export function entryAt(bars: Bar[], i: number, p: VfParams): VfEntry | null {
   const c1 = bars[i];
   if (!(c1.low < prevLow)) return null;
   if (!(bars[k].high > c1.high)) return null;
+  if (p.dropPct && p.dropPct > 0) {
+    const h = p.dropHours && p.dropHours > 0 ? p.dropHours : 24;
+    let hh = 0;
+    for (let j = Math.max(0, i - h); j < i; j++) hh = Math.max(hh, bars[j].high);
+    if (!(hh > 0) || (1 - c1.low / hh) * 100 < p.dropPct) return null;
+  }
   const rng = c1.high - c1.low;
   if (!(rng > 0)) return null;
   const entry = Math.max(bars[k].open, c1.high);
