@@ -84,144 +84,162 @@ export const topBtc30: PortfolioStrategyDefinition<Params> = {
     excludeSymbols: ['ETHBTCUSDT'],
   },
 
-  async run({ strategy, params }) {
-    const stats = { opened: 0, closed: 0, updated: 0 };
-    const now = Date.now();
-    const hours = new Set(params.rebalanceHoursUtc);
-    // última hora de troca já passada
-    let grid = Math.floor(now / HOUR) * HOUR;
-    while (!hours.has(new Date(grid).getUTCHours())) grid -= HOUR;
-    if (now - grid > MAX_DELAY_MS) return stats;
-
-    const all = await prisma.signal.findMany({ where: { strategyId: strategy.id } });
-    const open = all.filter((s) => s.status === 'OPEN');
-    if (open.some((s) => (parse(s.extraInfo).lastRebalance ?? 0) >= grid)) return { ...stats, updated: open.length };
-    if (!open.length && all.some((s) => (parse(s.extraInfo).lastRebalance ?? 0) >= grid)) return stats;
-
-    // a lista deste instante (o cron cria-a depois das estratégias; aqui garante-se antes)
-    await ensure4hBtcSnapshots().catch((e) => console.error(`[${topBtc30.name}] listas de 4h:`, e instanceof Error ? e.message : e));
-    const snap = await prisma.btcPairsSnapshot.findUnique({ where: { takenAt: new Date(grid) } });
-    if (!snap) {
-      console.error(`[${topBtc30.name}] sem lista de ${new Date(grid).toISOString()}; troca adiada`);
-      return stats;
+  async run(ctx) {
+    // duas corridas do motor em paralelo compravam as entradas a dobrar (30/12 01:00): uma troca de cada vez
+    if (running) {
+      console.log(`[${topBtc30.name}] já há uma troca a correr; esta corrida não mexe`);
+      return { opened: 0, closed: 0, updated: 0 };
     }
-    const exclude = new Set(params.excludeSymbols ?? []);
-    const pairs: BtcPair[] = JSON.parse(snap.data);
-    const ranked = pairs
-      .filter((p) => p.symbol !== 'BTCUSDT' && !exclude.has(p.symbol) && p.turnover24h >= params.minTurnover24h)
-      .filter((p) => p.chg30d != null && Number.isFinite(p.chg30d))
-      .sort((a, b) => (b.chg30d as number) - (a.chg30d as number))
-      .slice(0, params.topN);
-    if (ranked.length < params.topN) {
-      console.error(`[${topBtc30.name}] lista com só ${ranked.length} moedas elegíveis; troca adiada`);
-      return stats;
+    running = rebalance(ctx);
+    try {
+      return await running;
+    } finally {
+      running = null;
     }
-    const rank = new Map(ranked.map((p, i) => [p.symbol, { pos: i + 1, chg30d: p.chg30d as number }]));
-    const prices = await lastPrices();
-    const priceOf = (sym: string) => {
-      const p = prices.get(sym);
-      return p && Number.isFinite(p) && p > 0 ? p : null;
-    };
-
-    let cash = cashOf(all);
-
-    const stamp = (i: Info) => ({ ...i, lastRebalance: grid });
-    const at = new Date();
-
-    // 1) vende as que saíram do top
-    const kept: Array<{ sig: (typeof open)[number]; info: Info; price: number }> = [];
-    for (const sig of open) {
-      const info = parse(sig.extraInfo);
-      const price = priceOf(sig.symbol);
-      if (rank.has(sig.symbol) || !price) {
-        if (!price) console.error(`[${topBtc30.name}] sem preço de ${sig.symbol}; fica na carteira`);
-        kept.push({ sig, info, price: price ?? sig.entryPrice });
-        continue;
-      }
-      const left = info.left ?? 1;
-      const realized = (info.fills ?? []).reduce((a, f) => a + f.frac * (f.price / sig.entryPrice - 1), 0);
-      const resultPct = (realized + left * (price / sig.entryPrice - 1)) * 100;
-      cash += (info.weightPct ?? 0) * left * (price / sig.entryPrice);
-      await prisma.signal.update({
-        where: { id: sig.id },
-        data: {
-          status: 'CLOSED',
-          exitPrice: price,
-          exitAt: at,
-          resultPct,
-          exitReason: 'Saiu do top 20 (variação 30d contra o BTC)',
-          lastCheckedAt: at,
-          extraInfo: JSON.stringify(stamp(info)),
-        },
-      });
-      stats.closed++;
-    }
-
-    // 2) limite de peso: vende o excesso acima de capWeight do valor da carteira
-    const value = (k: (typeof kept)[number]) => (k.info.weightPct ?? 0) * (k.info.left ?? 1) * (k.price / k.sig.entryPrice);
-    const nav = cash + kept.reduce((a, k) => a + value(k), 0);
-    for (const k of kept) {
-      const v = value(k);
-      const r = rank.get(k.sig.symbol);
-      const info: Info = { ...k.info, rank: r?.pos ?? k.info.rank, chg30d: r?.chg30d ?? k.info.chg30d, navPct: nav };
-      if (v > params.capWeight * nav && (k.info.weightPct ?? 0) > 0) {
-        const excess = v - params.capWeight * nav;
-        const frac = excess / ((k.info.weightPct as number) * (k.price / k.sig.entryPrice));
-        info.fills = [...(k.info.fills ?? []), { frac, price: k.price, at: at.getTime() }];
-        info.left = (k.info.left ?? 1) - frac;
-        cash += excess;
-        console.log(`[${topBtc30.name}] ${k.sig.symbol}: ${((v / nav) * 100).toFixed(1)}% da carteira, vende o excesso acima de ${params.capWeight * 100}%`);
-      }
-      k.info = info;
-      await prisma.signal.update({
-        where: { id: k.sig.id },
-        data: { lastCheckedAt: at, strength: Math.max(60, 100 - (r?.pos ?? 20) * 2), extraInfo: JSON.stringify(stamp(info)) },
-      });
-      stats.updated++;
-    }
-
-    // 3) compra as que entraram, com o dinheiro em caixa dividido por elas
-    const held = new Set(kept.map((k) => k.sig.symbol));
-    const slots = Math.max(0, params.topN - held.size);
-    const entrants = ranked.filter((p) => !held.has(p.symbol) && priceOf(p.symbol)).slice(0, slots);
-    if (entrants.length && cash > 1e-9) {
-      const each = cash / entrants.length;
-      for (const p of entrants) {
-        const price = priceOf(p.symbol)!;
-        const r = rank.get(p.symbol)!;
-        await prisma.signal.create({
-          data: {
-            symbol: p.symbol,
-            direction: 'BUY',
-            timeframe: '4h',
-            strategyId: strategy.id,
-            strategyName: strategy.displayName,
-            entryPrice: price,
-            strength: Math.max(60, 100 - r.pos * 2),
-            status: 'OPEN',
-            barTime: new Date(grid),
-            extraInfo: JSON.stringify({
-              source: 'bybit',
-              papel: true,
-              rank: r.pos,
-              chg30d: r.chg30d,
-              ratio: p.ratio,
-              turnover24h: p.turnover24h,
-              weightPct: each,
-              navPct: nav,
-              lastRebalance: grid,
-              snapshot: snap.takenAt.toISOString(),
-            }),
-          },
-        });
-        stats.opened++;
-      }
-      cash = 0;
-    }
-    console.log(
-      `[${topBtc30.name}] troca de ${new Date(grid).toISOString().slice(0, 16)}: ${stats.closed} saíram, ${stats.opened} entraram, ` +
-        `carteira ${nav.toFixed(2)} (início ${CAPITAL}), caixa ${cash.toFixed(2)}`
-    );
-    return stats;
   },
 };
+
+type Stats = { opened: number; closed: number; updated: number };
+let running: Promise<Stats> | null = null;
+
+async function rebalance({ strategy, params }: { strategy: { id: string; displayName: string }; params: Params }): Promise<Stats> {
+  const stats = { opened: 0, closed: 0, updated: 0 };
+  const now = Date.now();
+  const hours = new Set(params.rebalanceHoursUtc);
+  // última hora de troca já passada
+  let grid = Math.floor(now / HOUR) * HOUR;
+  while (!hours.has(new Date(grid).getUTCHours())) grid -= HOUR;
+  if (now - grid > MAX_DELAY_MS) return stats;
+
+  const all = await prisma.signal.findMany({ where: { strategyId: strategy.id } });
+  const open = all.filter((s) => s.status === 'OPEN');
+  if (open.some((s) => (parse(s.extraInfo).lastRebalance ?? 0) >= grid)) return { ...stats, updated: open.length };
+  if (!open.length && all.some((s) => (parse(s.extraInfo).lastRebalance ?? 0) >= grid)) return stats;
+
+  // a lista deste instante (o cron cria-a depois das estratégias; aqui garante-se antes)
+  await ensure4hBtcSnapshots().catch((e) => console.error(`[${topBtc30.name}] listas de 4h:`, e instanceof Error ? e.message : e));
+  const snap = await prisma.btcPairsSnapshot.findUnique({ where: { takenAt: new Date(grid) } });
+  if (!snap) {
+    console.error(`[${topBtc30.name}] sem lista de ${new Date(grid).toISOString()}; troca adiada`);
+    return stats;
+  }
+  const exclude = new Set(params.excludeSymbols ?? []);
+  const pairs: BtcPair[] = JSON.parse(snap.data);
+  const ranked = pairs
+    .filter((p) => p.symbol !== 'BTCUSDT' && !exclude.has(p.symbol) && p.turnover24h >= params.minTurnover24h)
+    .filter((p) => p.chg30d != null && Number.isFinite(p.chg30d))
+    .sort((a, b) => (b.chg30d as number) - (a.chg30d as number))
+    .slice(0, params.topN);
+  if (ranked.length < params.topN) {
+    console.error(`[${topBtc30.name}] lista com só ${ranked.length} moedas elegíveis; troca adiada`);
+    return stats;
+  }
+  const rank = new Map(ranked.map((p, i) => [p.symbol, { pos: i + 1, chg30d: p.chg30d as number }]));
+  const prices = await lastPrices();
+  const priceOf = (sym: string) => {
+    const p = prices.get(sym);
+    return p && Number.isFinite(p) && p > 0 ? p : null;
+  };
+
+  let cash = cashOf(all);
+
+  const stamp = (i: Info) => ({ ...i, lastRebalance: grid });
+  const at = new Date();
+
+  // 1) vende as que saíram do top
+  const kept: Array<{ sig: (typeof open)[number]; info: Info; price: number }> = [];
+  for (const sig of open) {
+    const info = parse(sig.extraInfo);
+    const price = priceOf(sig.symbol);
+    if (rank.has(sig.symbol) || !price) {
+      if (!price) console.error(`[${topBtc30.name}] sem preço de ${sig.symbol}; fica na carteira`);
+      kept.push({ sig, info, price: price ?? sig.entryPrice });
+      continue;
+    }
+    const left = info.left ?? 1;
+    const realized = (info.fills ?? []).reduce((a, f) => a + f.frac * (f.price / sig.entryPrice - 1), 0);
+    const resultPct = (realized + left * (price / sig.entryPrice - 1)) * 100;
+    cash += (info.weightPct ?? 0) * left * (price / sig.entryPrice);
+    await prisma.signal.update({
+      where: { id: sig.id },
+      data: {
+        status: 'CLOSED',
+        exitPrice: price,
+        exitAt: at,
+        resultPct,
+        exitReason: 'Saiu do top 20 (variação 30d contra o BTC)',
+        lastCheckedAt: at,
+        extraInfo: JSON.stringify(stamp(info)),
+      },
+    });
+    stats.closed++;
+  }
+
+  // 2) limite de peso: vende o excesso acima de capWeight do valor da carteira
+  const value = (k: (typeof kept)[number]) => (k.info.weightPct ?? 0) * (k.info.left ?? 1) * (k.price / k.sig.entryPrice);
+  const nav = cash + kept.reduce((a, k) => a + value(k), 0);
+  for (const k of kept) {
+    const v = value(k);
+    const r = rank.get(k.sig.symbol);
+    const info: Info = { ...k.info, rank: r?.pos ?? k.info.rank, chg30d: r?.chg30d ?? k.info.chg30d, navPct: nav };
+    if (v > params.capWeight * nav && (k.info.weightPct ?? 0) > 0) {
+      const excess = v - params.capWeight * nav;
+      const frac = excess / ((k.info.weightPct as number) * (k.price / k.sig.entryPrice));
+      info.fills = [...(k.info.fills ?? []), { frac, price: k.price, at: at.getTime() }];
+      info.left = (k.info.left ?? 1) - frac;
+      cash += excess;
+      console.log(`[${topBtc30.name}] ${k.sig.symbol}: ${((v / nav) * 100).toFixed(1)}% da carteira, vende o excesso acima de ${params.capWeight * 100}%`);
+    }
+    k.info = info;
+    await prisma.signal.update({
+      where: { id: k.sig.id },
+      data: { lastCheckedAt: at, strength: Math.max(60, 100 - (r?.pos ?? 20) * 2), extraInfo: JSON.stringify(stamp(info)) },
+    });
+    stats.updated++;
+  }
+
+  // 3) compra as que entraram, com o dinheiro em caixa dividido por elas
+  const held = new Set(kept.map((k) => k.sig.symbol));
+  const slots = Math.max(0, params.topN - held.size);
+  const entrants = ranked.filter((p) => !held.has(p.symbol) && priceOf(p.symbol)).slice(0, slots);
+  if (cash < -1e-6) console.error(`[${topBtc30.name}] caixa negativa (${cash.toFixed(2)}): há compras a mais na BD`);
+  if (entrants.length && cash > 1e-9) {
+    const each = cash / entrants.length;
+    for (const p of entrants) {
+      const price = priceOf(p.symbol)!;
+      const r = rank.get(p.symbol)!;
+      await prisma.signal.create({
+        data: {
+          symbol: p.symbol,
+          direction: 'BUY',
+          timeframe: '4h',
+          strategyId: strategy.id,
+          strategyName: strategy.displayName,
+          entryPrice: price,
+          strength: Math.max(60, 100 - r.pos * 2),
+          status: 'OPEN',
+          barTime: new Date(grid),
+          extraInfo: JSON.stringify({
+            source: 'bybit',
+            papel: true,
+            rank: r.pos,
+            chg30d: r.chg30d,
+            ratio: p.ratio,
+            turnover24h: p.turnover24h,
+            weightPct: each,
+            navPct: nav,
+            lastRebalance: grid,
+            snapshot: snap.takenAt.toISOString(),
+          }),
+        },
+      });
+      stats.opened++;
+    }
+    cash = 0;
+  }
+  console.log(
+    `[${topBtc30.name}] troca de ${new Date(grid).toISOString().slice(0, 16)}: ${stats.closed} saíram, ${stats.opened} entraram, ` +
+      `carteira ${nav.toFixed(2)} (início ${CAPITAL}), caixa ${cash.toFixed(2)}`
+  );
+  return stats;
+}
