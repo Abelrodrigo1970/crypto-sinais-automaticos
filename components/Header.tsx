@@ -14,6 +14,7 @@ export default function Header() {
     { href: '/estatisticas', label: 'Estatísticas' },
     { href: '/analise', label: 'Análise' },
     { href: '/pares-btc', label: 'Pares BTC' },
+    { href: '/carteira-btc', label: 'Carteira BTC' },
   ];
 
   return (

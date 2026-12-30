@@ -18,14 +18,14 @@ type Params = {
 const BYBIT = process.env.BYBIT_BASE_URL || 'https://api.bybit.com';
 const HOUR = 3_600_000;
 /** Capital de referência da carteira em papel: os pesos ficam em % deste valor inicial */
-const CAPITAL = 100;
+export const CAPITAL = 100;
 /** Depois disto, a lista da troca já é velha: espera pela seguinte */
 const MAX_DELAY_MS = 3 * HOUR;
 
-type Fill = { frac: number; price: number; at: number };
-type Info = Record<string, any> & { weightPct?: number; fills?: Fill[]; left?: number; lastRebalance?: number };
+export type Fill = { frac: number; price: number; at: number };
+export type Info = Record<string, any> & { weightPct?: number; fills?: Fill[]; left?: number; lastRebalance?: number };
 
-const parse = (s: string | null): Info => {
+export const parse = (s: string | null): Info => {
   try {
     return JSON.parse(s || '{}');
   } catch {
@@ -34,9 +34,22 @@ const parse = (s: string | null): Info => {
 };
 const soldFrac = (i: Info) => (i.fills ?? []).reduce((a, f) => a + f.frac, 0);
 /** Dinheiro já recebido das vendas parciais, em % do capital inicial */
-const fillProceeds = (i: Info, entry: number) => (i.weightPct ?? 0) * (i.fills ?? []).reduce((a, f) => a + (f.frac * f.price) / entry, 0);
+export const fillProceeds = (i: Info, entry: number) => (i.weightPct ?? 0) * (i.fills ?? []).reduce((a, f) => a + (f.frac * f.price) / entry, 0);
 
-async function lastPrices(): Promise<Map<string, number>> {
+/** Dinheiro em caixa (% do capital inicial), reconstruído a partir de todas as posições da estratégia (sem custos) */
+export function cashOf(all: Array<{ status: string; extraInfo: string | null; entryPrice: number; resultPct: number | null }>): number {
+  let cash = CAPITAL;
+  for (const s of all) {
+    const i = parse(s.extraInfo);
+    const w = i.weightPct ?? 0;
+    cash -= w;
+    if (s.status === 'CLOSED') cash += w * (1 + (s.resultPct ?? 0) / 100);
+    else cash += fillProceeds(i, s.entryPrice);
+  }
+  return cash;
+}
+
+export async function lastPrices(): Promise<Map<string, number>> {
   const res = await fetch(`${BYBIT}/v5/market/tickers?category=linear`, { cache: 'no-store' });
   if (!res.ok) throw new Error(`tickers HTTP ${res.status}`);
   const j = await res.json();
@@ -110,15 +123,7 @@ export const topBtc30: PortfolioStrategyDefinition<Params> = {
       return p && Number.isFinite(p) && p > 0 ? p : null;
     };
 
-    // dinheiro em caixa (% do capital inicial), reconstruído a partir de todas as posições da estratégia
-    let cash = CAPITAL;
-    for (const s of all) {
-      const i = parse(s.extraInfo);
-      const w = i.weightPct ?? 0;
-      cash -= w;
-      if (s.status === 'CLOSED') cash += w * (1 + (s.resultPct ?? 0) / 100);
-      else cash += fillProceeds(i, s.entryPrice);
-    }
+    let cash = cashOf(all);
 
     const stamp = (i: Info) => ({ ...i, lastRebalance: grid });
     const at = new Date();
