@@ -25,25 +25,38 @@ type Params = {
   includeSymbols: string[];
   listVersion: string;
   excludeSymbols: string[];
+  /** Só aceita C1 se o mínimo estiver ≥ dropPct% abaixo do máximo das dropHours velas anteriores (0 = sem filtro) */
+  dropPct: number;
+  dropHours: number;
+  /** true = só em papel (nunca envia ordens novas para a Bybit, mesmo com Bybit ON) */
+  paperOnly: boolean;
+  /** Parâmetros repostos a partir do código quando a listVersion muda */
+  syncKeys: string[];
 };
 
 const HOUR = 3_600_000;
 
 /**
- * Lista vf_1h_top50 (28/12/2026): as 50 moedas com mais lucro na vela_de_fundo de 1h no backtest de todos os
- * perpétuos USDT da Bybit (jan/2025–dez/2026, stop 2× C1, alvo 6× C1, sem filtros, 100 USD/trade, taxa 0,1%/lado).
- * Na lista: 5 341 trades, +12 111 USD, PF 1,40; 41 das 50 com lucro em 2025 e em 2026.
- * No conjunto dos 840 perpétuos a mesma regra perdeu (PF 0,85): a lista foi escolhida com os mesmos dados.
+ * Lista vf_1h_top70 (30/12/2026, pedido do utilizador): as 70 moedas com mais lucro no backtest de todos os
+ * perpétuos USDT de cripto da Bybit (499, jan/2025–dez/2026, velas de 1h, execução como a app) com a regra
+ * queda ≥15% em 24h + stop 3× C1 + alvo 6× C1, 100 USD/trade, taxa 0,1%/lado.
+ * Nas 70: 2 089 trades, +14 051 USD, PF 1,71 (escolhidas com os mesmos dados: resultado inflacionado).
+ * Nas 489 moedas com trades a mesma regra perdeu (−11 147, PF 0,89). Teste honesto (top 70 de 2025 testado em 2026):
+ * +1 040 USD, PF 1,10. Por isso fica só em papel até haver resultados com dados novos.
  */
-export const VF_1H_TOP50 = [
-  'QUSDT', 'BEATUSDT', 'PIEVERSEUSDT', 'RIVERUSDT', 'VELVETUSDT', 'LABUSDT', 'ESPORTSUSDT', 'ARIAUSDT',
-  'SIRENUSDT', 'LIGHTUSDT', 'ZECUSDT', 'JELLYJELLYUSDT', 'BANUSDT', 'TACUSDT', 'EVAAUSDT', 'AIOUSDT',
-  'UBUSDT', 'NAORISUSDT', 'XMRUSDT', 'ZBCNUSDT', 'TAUSDT', 'BUSDT', 'JSTUSDT', 'KITEUSDT',
-  'CROSSUSDT', 'B2USDT', 'BTRUSDT', 'KERNELUSDT', 'AWEUSDT', 'ORCAUSDT', 'ARCUSDT', 'STOUSDT',
-  'SIGNUSDT', 'PUMPFUNUSDT', 'HOMEUSDT', 'TRUSTUSDT', 'SPXUSDT', 'GRIFFAINUSDT', 'TRBUSDT', 'TRXUSDT',
-  'HYPEUSDT', 'BTWUSDT', 'MAGMAUSDT', 'JCTUSDT', 'AKEUSDT', 'BLUAIUSDT', 'UAIUSDT', 'BSBUSDT',
-  'BLESSUSDT', 'INITUSDT',
+export const VF_1H_LIST = [
+  'BTWUSDT', 'SIRENUSDT', 'VELVETUSDT', 'QUSDT', 'BEATUSDT', 'PIEVERSEUSDT', 'ARIAUSDT', 'TAUSDT',
+  'HUSDT', 'BSBUSDT', 'AKEUSDT', 'JELLYJELLYUSDT', 'LIGHTUSDT', 'BLESSUSDT', '1000TAGUSDT', 'ZECUSDT',
+  'BUSDT', 'EVAAUSDT', 'MAGMAUSDT', 'BLUAIUSDT', 'ZBCNUSDT', 'BANUSDT', 'VVVUSDT', 'BRUSDT',
+  'BANKUSDT', 'NAORISUSDT', 'UBUSDT', 'TACUSDT', 'XNYUSDT', 'EDENUSDT', 'AIOUSDT', 'APRUSDT',
+  'DOLOUSDT', 'CAPUSDT', 'LABUSDT', 'UAIUSDT', 'HANAUSDT', 'DBRUSDT', 'OKBUSDT', 'RIVERUSDT',
+  'ESPORTSUSDT', 'TRBUSDT', 'ELSAUSDT', 'TRIAUSDT', '1000RATSUSDT', 'CRVUSDT', 'STOUSDT', 'TWTUSDT',
+  'FHEUSDT', 'ORCAUSDT', 'ZORAUSDT', 'MERLUSDT', '1000NEIROCTOUSDT', 'ROBOUSDT', 'VIRTUALUSDT', 'BANANAS31USDT',
+  'BILLUSDT', 'REZUSDT', '1000TOSHIUSDT', 'PHAROSUSDT', 'BELUSDT', 'MUSDT', 'INITUSDT', 'ONGUSDT',
+  'WETUSDT', 'GRIFFAINUSDT', 'KERNELUSDT', 'SIGNUSDT', 'JCTUSDT', 'B2USDT',
 ];
+/** Nome antigo mantido por compatibilidade */
+export const VF_1H_TOP50 = VF_1H_LIST;
 
 /** Encontra o perpétuo Bybit de cada entrada da lista (aceita XUSDT ou 1000XUSDT, etc.) */
 function resolveSymbols(list: string[], perps: Set<string>): { symbols: string[]; missing: string[] } {
@@ -90,30 +103,35 @@ function indexOf(bars: Bar[], time: number): number {
 export const velaFundo: PortfolioStrategyDefinition<Params> = {
   kind: 'portfolio',
   name: 'VELA_DE_FUNDO_1H',
-  displayName: 'vela_de_fundo 1h (top 50)',
+  displayName: 'vela_de_fundo 1h (top 70, papel)',
   description:
-    'Long em velas de 1h nas 50 moedas da lista vf_1h_top50. C1 = vela com mínimo abaixo dos mínimos das 10 anteriores. ' +
-    'Compra se a vela seguinte passar o máximo de C1 (ordem stop, só nessa vela), ao preço max(abertura, máximo de C1). ' +
-    'Stop no mínimo de C1 − 2× o tamanho de C1; alvo na entrada + 6× o tamanho de C1; sem limite de stop. ' +
-    'Uma posição por moeda. Com Bybit ON: entra só em sinais da última hora (preço ainda abaixo de entrada + 1× C1), com stop e alvo colocados na Bybit.',
+    'Long em velas de 1h nas 70 moedas da lista vf_1h_top70. C1 = vela com mínimo abaixo dos mínimos das 10 anteriores ' +
+    'e pelo menos 15% abaixo do máximo das 24h anteriores. Compra se a vela seguinte passar o máximo de C1 (ordem stop, só nessa vela), ' +
+    'ao preço max(abertura, máximo de C1). Stop no mínimo de C1 − 3× o tamanho de C1; alvo na entrada + 6× o tamanho de C1. ' +
+    'Uma posição por moeda. Só em papel (paperOnly): não envia ordens novas para a Bybit.',
   timeframe: '1h',
   defaultParams: {
     lookN: 10,
-    slMult: 2,
+    slMult: 3,
     tpMult: 6,
     slMax: 0,
     usdPerTrade: 100,
     feePct: 0.1,
     lookbackBars: 3,
-    maxPositions: 50,
-    includeSymbols: VF_1H_TOP50,
-    listVersion: 'vf_1h_top50-2026-12-28',
+    maxPositions: 70,
+    includeSymbols: VF_1H_LIST,
+    listVersion: 'vf_1h_top70-q15-sl3-tp6-2026-12-30',
     excludeSymbols: [],
+    dropPct: 15,
+    dropHours: 24,
+    paperOnly: true,
+    syncKeys: ['slMult', 'tpMult', 'slMax', 'maxPositions', 'dropPct', 'dropHours', 'paperOnly'],
   },
 
   async run({ strategy, params }) {
     const stats = { opened: 0, closed: 0, updated: 0 };
-    const tradeEntries = await canOpen(strategy.tradingOn);
+    // paperOnly: nunca abre ordens novas na Bybit (as posições reais já abertas continuam a ser fechadas)
+    const tradeEntries = params.paperOnly === true ? false : await canOpen(strategy.tradingOn);
 
     // saídas reais que ficaram por fazer
     if (canClose()) {
@@ -128,12 +146,12 @@ export const velaFundo: PortfolioStrategyDefinition<Params> = {
         }
       }
     }
-    const p = { lookN: params.lookN, slMult: params.slMult, tpMult: params.tpMult, slMax: params.slMax };
+    const p = { lookN: params.lookN, slMult: params.slMult, tpMult: params.tpMult, slMax: params.slMax, dropPct: params.dropPct ?? 0, dropHours: params.dropHours ?? 24 };
     const usd = params.usdPerTrade;
 
     const perps = await fetchAllPerps();
     const { symbols, missing } = resolveSymbols(
-      (params.includeSymbols?.length ? params.includeSymbols : VF_1H_TOP50).filter((s) => !(params.excludeSymbols ?? []).includes(s)),
+      (params.includeSymbols?.length ? params.includeSymbols : VF_1H_LIST).filter((s) => !(params.excludeSymbols ?? []).includes(s)),
       new Set(perps.map((x) => x.symbol))
     );
     if (missing.length) console.log(`[${velaFundo.name}] sem perpétuo na Bybit: ${missing.join(', ')}`);
@@ -183,7 +201,7 @@ export const velaFundo: PortfolioStrategyDefinition<Params> = {
               exitPrice: ex.price,
               exitAt: new Date(Math.min(bars[ex.index].timestamp + HOUR, now)),
               resultPct: ((ex.price - pos.entryPrice) / pos.entryPrice) * 100,
-              exitReason: ex.reason === 'stop' ? 'Stop (2× C1 abaixo do mínimo de C1)' : 'Alvo (6× C1)',
+              exitReason: ex.reason === 'stop' ? `Stop (${p.slMult}× C1 abaixo do mínimo de C1)` : `Alvo (${p.tpMult}× C1)`,
               lastCheckedAt: new Date(),
               extraInfo: JSON.stringify({ ...info, pnlUsd: +pnlUsd(pos.entryPrice, ex.price, usd, params.feePct).toFixed(2), exitBar: bars[ex.index].timestamp }),
             },
@@ -253,7 +271,7 @@ export const velaFundo: PortfolioStrategyDefinition<Params> = {
                     exitPrice: ex.price,
                     exitAt: new Date(Math.min(bars[ex.index].timestamp + HOUR, now)),
                     resultPct: ((ex.price - e.entry) / e.entry) * 100,
-                    exitReason: ex.reason === 'stop' ? 'Stop (2× C1 abaixo do mínimo de C1)' : 'Alvo (6× C1)',
+                    exitReason: ex.reason === 'stop' ? `Stop (${p.slMult}× C1 abaixo do mínimo de C1)` : `Alvo (${p.tpMult}× C1)`,
                   }
                 : {}),
               extraInfo: JSON.stringify(info),
