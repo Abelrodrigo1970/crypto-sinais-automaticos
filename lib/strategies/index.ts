@@ -9,6 +9,7 @@ import { shortWeak } from './shortWeak';
 import { velaFundo } from './velaFundo';
 import { topBtc30 } from './topBtc30';
 import { rcm150 } from './rcm150';
+import { pumpShort } from './pumpShort';
 
 /**
  * Registo de estratégias. Cada estratégia nova é um ficheiro em lib/strategies/
@@ -20,8 +21,9 @@ import { rcm150 } from './rcm150';
 // Pullback forte reativado em papel a 28/12/2026.
 // 28/12/2026: vela_de_fundo 1h (lista vf_1h_top50), só em papel.
 // 29/12/2026: Top 20 pares BTC (30 dias), carteira só em papel.
+// 01/01/2027: pump_short5% (short depois de +5% sobre o alerta do pump-alert), só em papel.
 // 31/12/2026: RCM150 (Rel. Momentum Accel no top 150 vs BTC semanal, filtro 14 dias), só em papel.
-export const STRATEGIES: AnyStrategyDefinition[] = [rsi2, ibs, rma, pullback, delev, scanner10, shortWeak, velaFundo, topBtc30, rcm150];
+export const STRATEGIES: AnyStrategyDefinition[] = [rsi2, ibs, rma, pullback, delev, scanner10, shortWeak, velaFundo, topBtc30, rcm150, pumpShort];
 
 export function getStrategyDefinition(name: string): AnyStrategyDefinition | undefined {
   return STRATEGIES.find((s) => s.name === name);
