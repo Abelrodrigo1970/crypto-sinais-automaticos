@@ -96,7 +96,7 @@ export default function CarteiraBtcPage() {
 
   const ret = data ? data.nav - data.capital : null;
   const grossRet = data ? data.grossNav - data.capital : null;
-  const maxW = data ? Math.max(data.params.capWeight * 100, ...data.positions.map((p) => p.navPct)) : 15;
+  const maxW = data ? Math.max(data.params.capWeight * 100, ...data.positions.map((p) => p.navPct)) : 20;
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
@@ -114,7 +114,7 @@ export default function CarteiraBtcPage() {
         </div>
         <p className="text-sm text-gray-600 dark:text-gray-400 mb-6 max-w-3xl">
           Carteira em papel: as 20 moedas mais fortes contra o BTC em 30 dias (volume 24h ≥ 1 M$). Trocas às 00h, 08h e 16h UTC:
-          só vende as que saem do top 20 e compra as que entram; nenhuma moeda acima de 15% (vende o excesso). Sem stop. Valores em
+          só vende as que saem do top 20 e compra as que entram; nenhuma moeda acima de {data ? data.params.capWeight * 100 : 20}% (vende o excesso). Sem stop. Valores em
           % do capital inicial (100).
         </p>
 

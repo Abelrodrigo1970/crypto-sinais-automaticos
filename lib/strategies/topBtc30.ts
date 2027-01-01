@@ -59,8 +59,9 @@ export async function lastPrices(): Promise<Map<string, number>> {
 /**
  * Top 20 dos pares moeda/BTC pela variação de 30 dias (backtest 01/2025–12/2026, velas de 30m de 462 perpétuos,
  * scripts em backtest-dados/topbtc): trocas às 00h, 08h e 16h UTC; só vende as que saem do top e compra as que
- * entram com esse dinheiro (as que ficam não são reequilibradas); nenhuma moeda acima de 15% da carteira.
- * Backtest: +859%, queda máxima 53%, 2025 +133%, 2026 +312% (BTC −48%); sem stop (um stop de −30% no dia piorou sempre).
+ * entram com esse dinheiro (as que ficam não são reequilibradas); nenhuma moeda acima de 20% da carteira.
+ * Backtest (sem reforço das que ficam): limite 20% +1225%, queda máxima 54%, 2025 +193%, 2026 +352% (BTC −48%);
+ * com 15% dava +893% / 53%, com 25% +1110% / 57% (01/01/2027); sem stop (um stop de −30% no dia piorou sempre).
  * Viés de sobrevivência: moedas retiradas da Bybit não estão no backtest.
  */
 export const topBtc30: PortfolioStrategyDefinition<Params> = {
@@ -73,12 +74,12 @@ export const topBtc30: PortfolioStrategyDefinition<Params> = {
     'Carteira só em papel. Às 00h, 08h e 16h UTC usa a lista dos pares moeda/BTC (página Pares BTC) e ordena as moedas ' +
     'com volume 24h ≥ 1 M$ pela variação do rácio moeda/BTC em 30 dias. Fica com as 20 primeiras: vende só as que saíram ' +
     'do top 20 e compra as que entraram, dividindo por elas o dinheiro dessas vendas (as que ficam não são mexidas). ' +
-    'Se uma moeda passar de 15% do valor da carteira, vende o excesso. Sem stop. ' +
-    'Backtest 2025–2026: +859%, queda máxima 53% (BTC −48%).',
+    'Se uma moeda passar de 20% do valor da carteira, vende o excesso. Sem stop. ' +
+    'Backtest 2025–2026: +1225%, queda máxima 54% (BTC −48%).',
   timeframe: '4h',
   defaultParams: {
     topN: 20,
-    capWeight: 0.15,
+    capWeight: 0.2,
     minTurnover24h: 1_000_000,
     rebalanceHoursUtc: [0, 8, 16],
     excludeSymbols: ['ETHBTCUSDT'],
