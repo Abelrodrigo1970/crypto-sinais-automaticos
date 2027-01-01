@@ -13,6 +13,9 @@ type Params = {
   /** Horas UTC das trocas (têm de coincidir com as listas de 4h: 0, 4, 8, 12, 16, 20) */
   rebalanceHoursUtc: number[];
   excludeSymbols: string[];
+  /** Quando muda no código, o motor repõe na BD os parâmetros de syncKeys */
+  listVersion: string;
+  syncKeys: string[];
 };
 
 const BYBIT = process.env.BYBIT_BASE_URL || 'https://api.bybit.com';
@@ -83,6 +86,8 @@ export const topBtc30: PortfolioStrategyDefinition<Params> = {
     minTurnover24h: 1_000_000,
     rebalanceHoursUtc: [0, 8, 16],
     excludeSymbols: ['ETHBTCUSDT'],
+    listVersion: 'cap20-2027-01-01',
+    syncKeys: ['capWeight'],
   },
 
   async run(ctx) {
